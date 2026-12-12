@@ -1,0 +1,18 @@
+{
+  "name": "quality-engine",
+  "displayName": "Quality Engine",
+  "version": "1.0.0",
+  "description": "Unified engineering discipline (EGM + Superpowers), 360° & pre-production audits with zero-memory Goldfish counter-review, fix evaluation, opt-in audit automation, and stack-aware skill recommendations.",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "Ralphsik",
+    "url": "https://github.com/Ralphsik"
+  },
+  "homepage": "https://github.com/Ralphsik/quality-engine",
+  "repository": "https://github.com/Ralphsik/quality-engine",
+  "suggestedPrompts": [
+    "Analyze this project's tech stack and recommend the best agent skills",
+    "Run a full 360° architecture and pre-production Go/No-Go audit with Goldfish counter-review",
+    "Evaluate our recent fixes against the last audit report and check for regressions"
+  ]
+}

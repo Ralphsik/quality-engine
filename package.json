@@ -1,0 +1,19 @@
+{
+  "name": "quality-engine",
+  "version": "1.0.0",
+  "private": false,
+  "type": "module",
+  "description": "Unified AI agent plugin & skills suite: EGM + Superpowers coding discipline, 360° & pre-prod audits with zero-memory Goldfish review, fix evaluation, opt-in automation, and stack-aware skill advisor.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Ralphsik/quality-engine.git"
+  },
+  "scripts": {
+    "test": "node --test skills/app-audit/scripts/ast/audit-tools.test.mjs",
+    "gate": "node skills/audit-automation/scripts/quick_gate.mjs ."
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
