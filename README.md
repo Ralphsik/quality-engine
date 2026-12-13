@@ -11,10 +11,10 @@ Compatible with **Antigravity**, **Claude Code**, **Gemini CLI**, **Codex**, and
 | Skill | Purpose | Key Capabilities |
 | :--- | :--- | :--- |
 | **`skill-advisor`** | Recommend skills for any app you build | Scans manifests (`detect_stack.mjs`), deduplicates local skills, queries Google Skills, Marketplace & `skills.sh` ($\ge 1\,000$ installs), waits for approval |
-| **`coding-discipline`** | Daily engineering discipline | Adaptive 3-speed protocol uniting **EGM** (zero-memory Goldfish spec review) + **Superpowers** (TDD, worktrees, SDD, verification) + domain specialists |
-| **`app-audit`** | Audit existing apps & Go/No-Go pre-prod | AST graph (`import-graph.mjs`, `duplicates.mjs`, `data-writes.mjs`, `inventory.mjs`), 8 progressive lenses, 3-pass Goldfish counter-review (`audit_orchestrator.py`) |
-| **`fix-evaluator`** | Verify whether fixes actually hold | Zero-memory Goldfish Claim-vs-Code & Regression/Drift review (`evaluate_fixes_workflow.py`) + test/build verification |
-| **`audit-automation`** | Opt-in continuous quality gates | Fast `< 30 s` deterministic CLI gate (`quick_gate.mjs`) + opt-in generator for GitHub Actions, Git `pre-push`, or Antigravity Cron |
+| **`coding-discipline`** | Daily engineering standard & discipline | Adaptive 3-speed protocol (**EGM** + **Superpowers**) + **5 Engineering Pillars** (validation, clean architecture/atomicity, performance, WCAG AA a11y, hygiene/TDD ≥ 80%) + 26 stack reference guides (`common`, `react`, `react-native`, `typescript`) |
+| **`app-audit`** | Audit existing apps & Go/No-Go pre-prod | AST graph (`import-graph.mjs`, `duplicates.mjs`, `data-writes.mjs`, `inventory.mjs`), 8 progressive lenses enforcing all 5 Engineering Pillars, 3-pass Goldfish counter-review (`audit_orchestrator.py`) |
+| **`fix-evaluator`** | Verify whether fixes actually hold | Zero-memory Goldfish Claim-vs-Code & Regression/Drift review across all 5 Pillars (`evaluate_fixes_workflow.py`) + test/build verification |
+| **`audit-automation`** | Opt-in continuous quality gates | Fast `< 30 s` deterministic CLI gate (`quick_gate.mjs`, incl. non-blocking code hygiene warnings) + opt-in generator for GitHub Actions, Git `pre-push`, or Antigravity Cron |
 
 ---
 

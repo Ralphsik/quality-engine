@@ -1,8 +1,8 @@
 {
   "name": "quality-engine",
   "displayName": "Quality Engine",
-  "version": "1.0.0",
-  "description": "Unified engineering discipline (EGM + Superpowers), 360° & pre-production audits with zero-memory Goldfish counter-review, fix evaluation, opt-in audit automation, and stack-aware skill recommendations.",
+  "version": "1.1.0",
+  "description": "Unified engineering standard & AI agent plugin: 5 Engineering Pillars, adaptive 3-speed coding discipline (EGM + Superpowers) with 26 stack guides, 360° & pre-production audits with zero-memory Goldfish counter-review, fix evaluation, opt-in audit automation, and stack-aware skill recommendations.",
   "logo": "assets/logo.svg",
   "author": {
     "name": "Ralphsik",

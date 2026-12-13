@@ -1,9 +1,9 @@
 {
   "name": "quality-engine",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": false,
   "type": "module",
-  "description": "Unified AI agent plugin & skills suite: EGM + Superpowers coding discipline, 360° & pre-prod audits with zero-memory Goldfish review, fix evaluation, opt-in automation, and stack-aware skill advisor.",
+  "description": "Unified engineering standard & AI agent plugin: 5 Engineering Pillars, EGM + Superpowers coding discipline with 26 stack guides, 360° & pre-prod audits with zero-memory Goldfish review, fix evaluation, opt-in automation, and stack-aware skill advisor.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",

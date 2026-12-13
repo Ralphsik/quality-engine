@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "quality-engine",
-  "version": "1.0.0",
-  "description": "Unified AI agent plugin: adaptive coding discipline (EGM + Superpowers), 360° & pre-prod audits with Goldfish counter-review, fix evaluation, opt-in automation, and stack-aware skill advisor.",
+  "version": "1.1.0",
+  "description": "Unified engineering standard & AI agent plugin: 5 Engineering Pillars, adaptive coding discipline (EGM + Superpowers) with 26 stack guides, 360° & pre-prod audits with Goldfish counter-review, fix evaluation, opt-in automation, and stack-aware skill advisor.",
   "author": {
     "name": "Ralphsik",
     "url": "https://github.com/Ralphsik"

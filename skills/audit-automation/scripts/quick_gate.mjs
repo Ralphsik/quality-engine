@@ -22,6 +22,18 @@ if (!fs.existsSync(root)) {
 }
 
 const isGit = fs.existsSync(path.join(root, '.git'));
+const profilePath = path.join(root, '.quality-engine.json');
+let profile = {};
+if (fs.existsSync(profilePath)) {
+  try {
+    profile = JSON.parse(fs.readFileSync(profilePath, 'utf8')) || {};
+  } catch {
+    profile = {};
+  }
+}
+const maxFileLines = Number(profile.maxFileLines) > 0 ? Number(profile.maxFileLines) : 800;
+const strictHygiene = profile.strictHygiene === true;
+
 const result = {
   root,
   ok: true,
@@ -30,6 +42,7 @@ const result = {
     markdownLinks: { ran: false, ok: true, filesChecked: 0, errors: [] },
     largeBinaries: { ran: false, ok: true, files: [] },
     secretScan: { ran: false, ok: true, hits: [] },
+    codeHygiene: { ran: false, ok: true, strict: strictHygiene, maxFileLines, oversizedFiles: [], emptyCatchFiles: [] },
     customTests: { ran: false, ok: true, results: [] },
   },
 };
@@ -91,26 +104,47 @@ if (isGit) {
   }
   result.checks.secretScan = { ran: true, ok: secretHits.length === 0, hits: secretHits };
   if (!result.checks.secretScan.ok) result.ok = false;
+
+  // Code hygiene warnings: oversized source files (> maxFileLines) & empty catch blocks
+  const EMPTY_CATCH_RE = /\bcatch\s*(?:\([^)]*\))?\s*\{\s*\}/;
+  const oversizedFiles = [];
+  const emptyCatchFiles = [];
+  for (const rel of tracked) {
+    if (!/\.(js|jsx|ts|tsx|mjs|cjs)$/.test(rel)) continue;
+    if (/(^|\/)(__tests__|tests|fixtures|dist|build|node_modules)\//.test(rel) || /\.(test|spec)\.(js|jsx|ts|tsx|mjs)$/.test(rel)) continue;
+    try {
+      const txt = fs.readFileSync(path.join(root, rel), 'utf8');
+      const lines = txt.split('\n').length;
+      if (lines > maxFileLines) oversizedFiles.push({ file: rel, lines });
+      if (EMPTY_CATCH_RE.test(txt)) emptyCatchFiles.push(rel);
+    } catch {
+      // ignore unreadable file
+    }
+  }
+  const hygieneClean = oversizedFiles.length === 0 && emptyCatchFiles.length === 0;
+  result.checks.codeHygiene = {
+    ran: true,
+    ok: strictHygiene ? hygieneClean : true,
+    strict: strictHygiene,
+    maxFileLines,
+    oversizedFiles,
+    emptyCatchFiles,
+  };
+  if (strictHygiene && !hygieneClean) result.ok = false;
 }
 
-const profilePath = path.join(root, '.quality-engine.json');
-if (runCustomTests && fs.existsSync(profilePath)) {
-  try {
-    const profile = JSON.parse(fs.readFileSync(profilePath, 'utf8'));
-    const customResults = [];
-    for (const cmd of profile.customTests || []) {
-      try {
-        execFileSync('bash', ['-lc', cmd], { cwd: root, stdio: 'pipe', timeout: 120000 });
-        customResults.push({ cmd, ok: true });
-      } catch (err) {
-        customResults.push({ cmd, ok: false, status: err.status ?? 1 });
-        result.ok = false;
-      }
+if (runCustomTests && Array.isArray(profile.customTests) && profile.customTests.length > 0) {
+  const customResults = [];
+  for (const cmd of profile.customTests) {
+    try {
+      execFileSync('bash', ['-lc', cmd], { cwd: root, stdio: 'pipe', timeout: 120000 });
+      customResults.push({ cmd, ok: true });
+    } catch (err) {
+      customResults.push({ cmd, ok: false, status: err.status ?? 1 });
+      result.ok = false;
     }
-    result.checks.customTests = { ran: true, ok: customResults.every((r) => r.ok), results: customResults };
-  } catch {
-    // ignore malformed profile
   }
+  result.checks.customTests = { ran: true, ok: customResults.every((r) => r.ok), results: customResults };
 }
 
 if (asJson) {
@@ -121,6 +155,7 @@ if (asJson) {
   console.log(`- **Markdown Link Errors**: ${result.checks.markdownLinks.errors.length}`);
   console.log(`- **Tracked Binaries > 10MB**: ${result.checks.largeBinaries.files.length}`);
   console.log(`- **Secret Pattern Hits**: ${result.checks.secretScan.hits.length}`);
+  console.log(`- **Code Hygiene Warnings** (${strictHygiene ? 'strict' : 'non-blocking'}): ${result.checks.codeHygiene.oversizedFiles.length} file(s) > ${maxFileLines}L, ${result.checks.codeHygiene.emptyCatchFiles.length} empty catch(es)`);
 }
 
 process.exit(result.ok ? 0 : 1);

@@ -25,7 +25,7 @@ Run `scripts/evaluate_fixes_workflow.py` via `run_workflow`:
    node "<skill-dir>/scripts/extract_audit_items.mjs" --root . --report "<audit.md>" --json
    ```
 2. Dispatch 2 fresh `research` subagents with zero session history:
-   - **Claim-vs-Code Verifier**: confirms each P0/P1 root cause is genuinely fixed (flags empty `catch` blocks, mock-only passes, or skipped assertions).
-   - **Regression & Spec-Drift Hunter**: checks touched boundaries (`firestore.rules`, transactions, schemas, Web/Mobile parity) for side effects.
+   - **Claim-vs-Code Verifier**: confirms each P0/P1 root cause is genuinely fixed (flags empty `catch` blocks, mock-only passes, skipped assertions, missing schema validation, or secret leaks).
+   - **Regression & Spec-Drift Hunter**: checks touched boundaries (`firestore.rules`, atomic transactions, schemas, Web/Mobile parity, WCAG AA a11y, async waterfalls, and file/function hygiene) for side effects against Quality Engine's 5 Engineering Pillars.
 3. Run the real test suite and build commands after the final edit.
 4. Classify each item strictly: `RESOLVED ✅`, `PARTIAL / WORKAROUND ⚠️`, `REGRESSION ❌`, or `OPEN ❌`.
