@@ -1,16 +1,17 @@
 {
   "name": "quality-engine",
-  "version": "1.1.0",
+  "version": "2.0.0",
   "private": false,
   "type": "module",
-  "description": "Unified engineering standard & AI agent plugin: 5 Engineering Pillars, EGM + Superpowers coding discipline with 26 stack guides, 360° & pre-prod audits with zero-memory Goldfish review, fix evaluation, opt-in automation, and stack-aware skill advisor.",
+  "description": "Unified engineering standard & AI agent plugin: clean-room Graphify + OntoSource + Ontosphere knowledge graph & formal OWL/SHACL first-line gate, 5 Engineering Pillars, EGM + Superpowers coding discipline with 26 stack guides, 360° & pre-prod audits with zero-memory Goldfish review, fix evaluation, opt-in automation, and stack-aware skill advisor.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "https://github.com/Ralphsik/quality-engine.git"
   },
   "scripts": {
-    "test": "node --test skills/app-audit/scripts/ast/audit-tools.test.mjs",
+    "knowledge": "node skills/knowledge-graph/scripts/qe_knowledge.mjs ensure --root . --brief",
+    "test": "node --test skills/app-audit/scripts/ast/audit-tools.test.mjs skills/knowledge-graph/scripts/knowledge-graph.test.mjs",
     "gate": "node skills/audit-automation/scripts/quick_gate.mjs ."
   },
   "engines": {

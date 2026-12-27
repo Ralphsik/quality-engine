@@ -4,6 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PLUGIN_NAME="quality-engine"
 SKILLS=(
+  "knowledge-graph"
   "skill-advisor"
   "coding-discipline"
   "app-audit"
@@ -76,6 +77,7 @@ if [ "$INSTALL_ANTIGRAVITY" = true ]; then
   cp "${SCRIPT_DIR}/plugin.json" "${SCRIPT_DIR}/README.md" "${SCRIPT_DIR}/LICENSE" "${SCRIPT_DIR}/package.json" "${ANTIGRAVITY_DIR}/"
   cp -R "${SCRIPT_DIR}/assets" "${SCRIPT_DIR}/rules" "${SCRIPT_DIR}/skills" "${ANTIGRAVITY_DIR}/"
   chmod +x "${ANTIGRAVITY_DIR}/skills/app-audit/scripts/ast/"*.mjs 2>/dev/null || true
+  chmod +x "${ANTIGRAVITY_DIR}/skills/knowledge-graph/scripts/"*.mjs 2>/dev/null || true
   echo "✅ Installed Antigravity plugin into ${ANTIGRAVITY_DIR}"
 fi
 
@@ -85,7 +87,7 @@ if [ "$INSTALL_CLAUDE" = true ]; then
     rm -rf "${CLAUDE_SKILLS_DIR}/${s}"
     ln -s "${SCRIPT_DIR}/skills/${s}" "${CLAUDE_SKILLS_DIR}/${s}"
   done
-  echo "✅ Linked 5 skills into ${CLAUDE_SKILLS_DIR}"
+  echo "✅ Linked 6 skills into ${CLAUDE_SKILLS_DIR}"
 fi
 
 if [ "$INSTALL_AGENTS" = true ]; then
@@ -94,10 +96,11 @@ if [ "$INSTALL_AGENTS" = true ]; then
     rm -rf "${AGENTS_SKILLS_DIR}/${s}"
     ln -s "${SCRIPT_DIR}/skills/${s}" "${AGENTS_SKILLS_DIR}/${s}"
   done
-  echo "✅ Linked 5 skills into ${AGENTS_SKILLS_DIR}"
+  echo "✅ Linked 6 skills into ${AGENTS_SKILLS_DIR}"
 fi
 
 echo ""
 echo "Done. Optional next steps (100% opt-in):"
-echo "  - Run stack advisor: node \"${SCRIPT_DIR}/skills/skill-advisor/scripts/detect_stack.mjs\" ."
-echo "  - Run fast gate:     node \"${SCRIPT_DIR}/skills/audit-automation/scripts/quick_gate.mjs\" ."
+echo "  - Build knowledge base: node \"${SCRIPT_DIR}/skills/knowledge-graph/scripts/qe_knowledge.mjs\" ensure --root . --brief"
+echo "  - Run stack advisor:    node \"${SCRIPT_DIR}/skills/skill-advisor/scripts/detect_stack.mjs\" ."
+echo "  - Run fast gate:        node \"${SCRIPT_DIR}/skills/audit-automation/scripts/quick_gate.mjs\" ."

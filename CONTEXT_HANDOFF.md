@@ -2,39 +2,49 @@
 
 ## 1. Identité & Emplacements en ligne
 - **Dépôt(s) GitHub** : `https://github.com/Ralphsik/quality-engine` (public)
+- **Dossier Google Drive** : `03_DEVELOPPEMENT_et_INFORMATIQUE/Projets/quality-engine`
+- **Version courante** : `2.0.0` (Apache-2.0, Node.js >= 18 ESM, 0 dépendance npm externe)
 - **Environnement cible** : Antigravity Remote Agents (travail 100 % en ligne)
-
-## 2. Aperçu du projet (README)
-```markdown
-# Quality Engine
-
-**Unified AI agent plugin & skills suite** combining **Google Elephant-Goldfish Model (EGM)**, **Superpowers**, AST-based codebase diagnostics, **Go/No-Go pre-production auditing**, **post-fix verification**, **opt-in audit automation**, and **stack-aware skill recommendations**.
-
-Compatible with **Antigravity**, **Claude Code**, **Gemini CLI**, **Codex**, and `npx skills add Ralphsik/quality-engine`.
 
 ---
 
-## Included Skills (5 Pillars, Zero Overlap)
+## 2. Synthèse Architecture v2.0.0 (6 Skills)
 
-| Skill | Purpose | Key Capabilities |
+| Skill | Rôle | Point d'entrée |
 | :--- | :--- | :--- |
-| **`skill-advisor`** | Recommend skills for any app you build | Scans manifests (`detect_stack.mjs`), deduplicates local skills, queries Google Skills, Marketplace & `skills.sh` ($\ge 1\,000$ installs), waits for approval |
-| **`coding-discipline`** | Daily engineering standard & discipline | Adaptive 3-speed protocol (**EGM** + **Superpowers**) + **5 Engineering Pillars** (validation, clean architecture/atomicity, performance, WCAG AA a11y, hygiene/TDD ≥ 80%) + 26 stack reference guides (`common`, `react`, `react-native`, `typescript`) |
-| **`app-audit`** | Audit existing apps & Go/No-Go pre-prod | AST graph (`import-graph.mjs`, `duplicates.mjs`, `data-writes.mjs`, `inventory.mjs`), 8 progressive lenses enforcing all 5 Engineering Pillars, 3-pass Goldfish counter-review (`audit_orchestrator.py`) |
-| **`fix-evaluator`** | Verify whether fixes actually hold | Zero-memory Goldfish Claim-vs-Code & Regression/Drift review across all 5 Pillars (`evaluate_fixes_workflow.py`) + test/build verification |
-| **`audit-automation`** | Opt-in continuous quality gates | Fast `< 30 s` deterministic CLI gate (`quick_gate.mjs`, incl. non-blocking code hygiene warnings) + opt-in generator for GitHub Actions, Git `pre-push`, or Antigravity Cron |
+| **`knowledge-graph`** | Pipeline clean-room 4 étapes (Graphify + OntoSource + Ontosphere) : graphe AST + communautés, ontologie RDF/OWL 2 RL + alignement EBR, SHACL post-raisonnement + réparations vérifiées, N-Quads canoniques SHA-256 + PROV-O + MCP 15 outils | `skills/knowledge-graph/scripts/qe_knowledge.mjs` & `mcp_server.mjs` |
+| **`skill-advisor`** | Détection de stack (`detect_stack.mjs`) enrichie par `knowledgeGraph` + recommandation sans doublon | `skills/skill-advisor/scripts/detect_stack.mjs` |
+| **`coding-discipline`** | Step 0 graphe/blast-radius + protocole 3 vitesses (EGM + Superpowers) + 5 Piliers + 26 guides | `skills/coding-discipline/SKILL.md` |
+| **`app-audit`** | Phase 0 porte formelle graphe/OWL/SHACL + `lens-context` compact par lens + 8 lenses + Goldfish 3 passes (GO = 0 P0, 0 `sh:Violation`, 0 clash OWL) | `skills/app-audit/scripts/audit_orchestrator.py` |
+| **`fix-evaluator`** | `blast-radius` git + intersection SHACL/OWL + 2 Goldfish sans mémoire (GO = 0 P0 ouvert/régression, 0 nouvelle `sh:Violation`, 0 clash OWL) | `skills/fix-evaluator/scripts/evaluate_fixes_workflow.py` |
+| **`audit-automation`** | `quick_gate.mjs` (Check #1 `knowledgeOntology` + réutilisation AST sans double scan, `shaclWarnings` non bloquants par défaut) + générateur opt-in CI / `pre-push` / `post-commit` / cron | `skills/audit-automation/scripts/quick_gate.mjs` |
 
-```
+---
 
-## 3. Derniers commits Git
+## 3. Pipeline Clean-Room & Options `.quality-engine.json`
+- **Cache généré** : `graphify-out/` (ignoré via `.gitignore` dans `quality-engine` uniquement ; jamais modifié automatiquement dans les dépôts audités).
+- **Commandes** : `npm run knowledge`, `npm test`, `npm run gate`, `./install.sh --all`.
+- **Options `.quality-engine.json`** : `knowledgeDir`, `financialCollections`, `sensitiveCollections`, `strictOntology`, `strictHygiene`, `maxFileLines`, `liveProbe`, `customTests`, `rules`.
+- **Documentation complète** : voir [README.md](README.md) et [LICENSE](LICENSE).
+
+---
+
+## 4. Derniers commits Git
 ```text
+v2.0.0 feat(v2.0.0): integrate clean-room Graphify + OntoSource + Ontosphere knowledge graph & OWL/SHACL gate
+ebbc022 docs(handoff): add CONTEXT_HANDOFF.md and conversation-naming rule
 bf4d6a2 feat(v1.1.0): integrate 5 engineering pillars, 26 stack guides, and code hygiene gate
 f656b53 feat: initial release of quality-engine (unified coding discipline, 360° EGM audit, fix evaluator, opt-in automation & skill advisor)
 ```
 
-## 4. Synthèse des conversations précédentes
-Plugin et règles d'ingénierie Quality Engine prêts pour une utilisation directe dans les projets ou en session Remote.
+---
 
-## 5. Reprise & Prochaines étapes
+## 5. Synthèse des conversations précédentes
+Passage à Quality Engine `v2.0.0` avec porte formelle de première ligne (graphe structurel, raisonnement OWL 2 RL, SHACL Core post-raisonnement avec « Silence is not conformance », réparations vérifiées par le raisonneur, empreinte canonique SHA-256, journal PROV-O et serveur MCP stdio 15 outils).
+
+---
+
+## 6. Reprise & Prochaines étapes
 1. Lire ce fichier `CONTEXT_HANDOFF.md` en début de session Remote sur **quality-engine**.
-2. Poursuivre les travaux en cours sans recréer de doublon de conversation (format titre : `quality-engine — <Titre automatique>`).
+2. Exécuter `npm run knowledge` puis lire `graphify-out/FIRST_LINE_BRIEF.md` avant tout scan large.
+3. Poursuivre les travaux en cours sans recréer de doublon de conversation (format titre : `quality-engine — <Titre automatique>`).

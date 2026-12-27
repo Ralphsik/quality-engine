@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Opt-in automation generator. Prints configuration to stdout by default (--dry-run);
 // writes files ONLY when `--apply` is explicitly passed by the user.
-// Usage: node generate_automation_config.mjs --target <github-actions|git-pre-push|antigravity-cron> [--cron "0 8 * * 1"] [--tz "UTC"] [--apply]
+// Usage: node generate_automation_config.mjs --target <github-actions|git-pre-push|git-post-commit|antigravity-cron> [--cron "0 8 * * 1"] [--tz "UTC"] [--apply]
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -53,6 +53,15 @@ if [ -f "\$GATE_SCRIPT" ]; then
   node "\$GATE_SCRIPT" . --run-custom-tests
 fi
 `;
+} else if (target === 'git-post-commit') {
+  outFile = path.join(root, '.git/hooks/post-commit');
+  content = `#!/usr/bin/env bash
+set -euo pipefail
+QE_KNOWLEDGE="\${HOME}/.gemini/config/plugins/quality-engine/skills/knowledge-graph/scripts/qe_knowledge.mjs"
+if [ -f "\$QE_KNOWLEDGE" ]; then
+  node "\$QE_KNOWLEDGE" ensure --root . --brief
+fi
+`;
 } else if (target === 'antigravity-cron') {
   const slug = path.basename(root).toLowerCase().replace(/[^a-z0-9-]+/g, '-');
   outFile = path.join(process.env.HOME || '~', `.gemini/config/sidecars/quality-audit-${slug}/sidecar.json`);
@@ -71,7 +80,7 @@ fi
     2
   );
 } else {
-  console.error(`Unknown --target "${target}". Expected: github-actions | git-pre-push | antigravity-cron`);
+  console.error(`Unknown --target "${target}". Expected: github-actions | git-pre-push | git-post-commit | antigravity-cron`);
   process.exit(2);
 }
 
@@ -83,5 +92,5 @@ if (!apply) {
 
 fs.mkdirSync(path.dirname(outFile), { recursive: true });
 fs.writeFileSync(outFile, content, 'utf8');
-if (target === 'git-pre-push') fs.chmodSync(outFile, 0o755);
+if (target === 'git-pre-push' || target === 'git-post-commit') fs.chmodSync(outFile, 0o755);
 console.log(`✅ Wrote opt-in automation config to ${outFile}`);

@@ -16,10 +16,12 @@ node "<skill-dir>/scripts/quick_gate.mjs" . --run-custom-tests --json
 ```
 
 Checks:
-- Circular package dependencies (`ast/import-graph.mjs`)
+- Knowledge Graph & formal OWL/SHACL gate (`ensureKnowledgeBase`: blocks on OWL inconsistency and SHACL `sh:Violation`; prints `sh:Warning` non-blockingly unless `strictOntology: true`)
+- Circular package dependencies & unresolved imports (reused from the knowledge graph without re-scanning AST)
 - Broken Markdown links (`ast/verify-links.mjs`)
 - Tracked binaries `> 10 MB`
 - Hardcoded secret patterns
+- Code hygiene warnings (oversized files / empty `catch` blocks; blocking only when `strictHygiene: true`)
 - Custom project checks defined in `.quality-engine.json` (`customTests`)
 
 ## Level 2 — Opt-In Config Generator & Scheduled Audits
@@ -33,7 +35,10 @@ node "<skill-dir>/scripts/generate_automation_config.mjs" --target github-action
 # 2. Local Git pre-push hook
 node "<skill-dir>/scripts/generate_automation_config.mjs" --target git-pre-push
 
-# 3. Antigravity Scheduled Sidecar Cron (or use /automation interactively)
+# 3. Local Git post-commit hook (incremental graph/ontology refresh)
+node "<skill-dir>/scripts/generate_automation_config.mjs" --target git-post-commit
+
+# 4. Antigravity Scheduled Sidecar Cron (or use /automation interactively)
 node "<skill-dir>/scripts/generate_automation_config.mjs" --target antigravity-cron --cron "0 8 * * 1" --tz "UTC"
 ```
 

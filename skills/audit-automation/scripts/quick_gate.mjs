@@ -6,9 +6,8 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { analyzeImports } from '../../app-audit/scripts/ast/import-graph.mjs';
 import { verifyMarkdown } from '../../app-audit/scripts/ast/verify-links.mjs';
+import { ensureKnowledgeBase } from '../../knowledge-graph/scripts/qe_knowledge.mjs';
 
 const args = process.argv.slice(2);
 const asJson = args.includes('--json');
@@ -27,17 +26,28 @@ let profile = {};
 if (fs.existsSync(profilePath)) {
   try {
     profile = JSON.parse(fs.readFileSync(profilePath, 'utf8')) || {};
-  } catch {
-    profile = {};
+  } catch (err) {
+    profile = { _parseError: err.message };
   }
 }
 const maxFileLines = Number(profile.maxFileLines) > 0 ? Number(profile.maxFileLines) : 800;
 const strictHygiene = profile.strictHygiene === true;
+const strictOntology = profile.strictOntology === true;
 
 const result = {
   root,
   ok: true,
   checks: {
+    knowledgeOntology: {
+      ran: false,
+      ok: true,
+      cacheStatus: 'SKIPPED',
+      canonicalHash: null,
+      owlConsistent: true,
+      shaclViolations: [],
+      shaclWarnings: [],
+      strict: strictOntology,
+    },
     astGraph: { ran: false, ok: true, unresolvedCount: 0, packageCycles: 0 },
     markdownLinks: { ran: false, ok: true, filesChecked: 0, errors: [] },
     largeBinaries: { ran: false, ok: true, files: [] },
@@ -48,13 +58,38 @@ const result = {
 };
 
 if (isGit) {
-  const graph = analyzeImports(root);
+  const kb = ensureKnowledgeBase(root, { strictOntology });
+  const owlConsistent = Boolean(kb.ontologyReport?.owlConsistency?.consistent);
+  const shaclViolations = Array.isArray(kb.ontologyReport?.shacl?.violations)
+    ? kb.ontologyReport.shacl.violations
+    : [];
+  const shaclWarnings = Array.isArray(kb.ontologyReport?.shacl?.warnings)
+    ? kb.ontologyReport.shacl.warnings
+    : [];
+  const ontoOk = owlConsistent && shaclViolations.length === 0 && (!strictOntology || shaclWarnings.length === 0);
+  result.checks.knowledgeOntology = {
+    ran: true,
+    ok: ontoOk,
+    cacheStatus: kb.cacheStatus,
+    canonicalHash: kb.canonicalHash,
+    owlConsistent,
+    shaclViolations,
+    shaclWarnings,
+    strict: strictOntology,
+  };
+  if (!result.checks.knowledgeOntology.ok) result.ok = false;
+
+  const packageCycles = Array.isArray(kb.graph?.packageCycles) ? kb.graph.packageCycles : [];
+  const unresolvedImports = Array.isArray(kb.graph?.unresolvedImports) ? kb.graph.unresolvedImports : [];
+  const moduleCount = kb.graph?.stats?.modules
+    ?? kb.graph?.stats?.files
+    ?? (Array.isArray(kb.graph?.nodes) ? kb.graph.nodes.filter((n) => n.type === 'module').length : 0);
   result.checks.astGraph = {
     ran: true,
-    ok: graph.packageCycles.length === 0,
-    files: graph.files,
-    unresolvedCount: graph.unresolved.length,
-    packageCycles: graph.packageCycles.length,
+    ok: packageCycles.length === 0,
+    files: moduleCount,
+    unresolvedCount: unresolvedImports.length,
+    packageCycles: packageCycles.length,
   };
   if (!result.checks.astGraph.ok) result.ok = false;
 
@@ -150,7 +185,16 @@ if (runCustomTests && Array.isArray(profile.customTests) && profile.customTests.
 if (asJson) {
   console.log(JSON.stringify(result, null, 2));
 } else {
+  const ko = result.checks.knowledgeOntology;
   console.log(`## Quality Engine Quick Gate (${result.ok ? 'PASS ✅' : 'FAIL ❌'})\n`);
+  console.log(`- **Knowledge & Ontology Gate** (${strictOntology ? 'strict' : 'standard'}): ${ko.ran ? `${ko.ok ? 'PASS' : 'FAIL'} (cache=${ko.cacheStatus}, sha256=${String(ko.canonicalHash || '').slice(0, 12)}, owl=${ko.owlConsistent ? 'consistent' : 'INCONSISTENT'}, violations=${ko.shaclViolations.length}, warnings=${ko.shaclWarnings.length})` : 'skipped (non-git)'}`);
+  if (ko.shaclWarnings.length > 0) {
+    console.log(`- **SHACL Warnings** (${strictOntology ? 'blocking' : 'non-blocking'}): ${ko.shaclWarnings.length}`);
+    for (const w of ko.shaclWarnings.slice(0, 10)) {
+      const loc = w.file ? `${w.file}${w.line ? `:${w.line}` : ''}` : (w.focusNode || '');
+      console.log(`  - [${w.shapeId || w.shape || w.sourceShape || 'SHACL'}] ${w.message || ''}${loc ? ` (${loc})` : ''}`);
+    }
+  }
   console.log(`- **AST Package Cycles**: ${result.checks.astGraph.packageCycles}`);
   console.log(`- **Markdown Link Errors**: ${result.checks.markdownLinks.errors.length}`);
   console.log(`- **Tracked Binaries > 10MB**: ${result.checks.largeBinaries.files.length}`);

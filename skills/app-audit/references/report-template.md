@@ -8,11 +8,12 @@
 # Audit Report: <Application> (<Mode>)
 
 > **Status**: Executed on YYYY-MM-DD at `<sha>` (`<branch>`), mode `<mode>`  
-> **Verdict**: **GO** / **NO-GO** — <one-sentence summary>  
-> **Results**: **<N> P0 blockers** · **<N> P1 major** · **<N> P2 moderate** · **<N> false positives rejected by Goldfish**
+> **Verdict**: **GO** / **NO-GO** — <one-sentence summary (GO requires 0 P0 blockers, 0 critical SHACL `sh:Violation`, 0 OWL inconsistency)>  
+> **Results**: **<N> P0 blockers** · **<N> P1 major** · **<N> P2 moderate** · **<N> SHACL violations** · **<N> false positives rejected by Goldfish**  
+> **Canonical SHA-256**: `<sha256>` (`<CACHE_HIT | INCREMENTAL | CREATED>`)
 
 ## Goal
-1. Assess production readiness and architectural integrity using direct evidence.
+1. Assess production readiness and architectural integrity using direct evidence and formal OWL/SHACL verification.
 2. Eliminate confirmation bias via zero-memory Goldfish counter-review.
 
 ---
@@ -23,8 +24,8 @@
 ---
 
 ## 2. Confirmed Findings by Domain
-- `P0` (Release Blockers)
-- `P1` (Major Risks)
+- `P0` (Release Blockers, including OWL clashes and critical SHACL `sh:Violation`)
+- `P1` (Major Risks & SHACL `sh:Warning`)
 - `P2` / `P3` (Moderate / Polish)
 
 ---
@@ -39,6 +40,8 @@
 ## 4. Prioritized Remediation Roadmap & Verification
 | Check | Command / Source | Result |
 | :--- | :--- | :---: |
-| **AST & Graph Gate** | `inventory.mjs` + `import-graph.mjs` | ✅ / ❌ |
+| **Formal Graph/OWL/SHACL Gate** | `qe_knowledge.mjs ensure --root . --json` | ✅ / ❌ |
+| **Canonical SHA-256** | `graphify-out/ontology/canonical.sha256` | `<sha256>` |
+| **AST & Graph Gate** | `qe_knowledge.mjs` (`packageCycles`, `unresolvedImports`) | ✅ / ❌ |
 | **Project Live Probe / Tests** | `.quality-engine.json` / Test suites | ✅ / ❌ |
 ```

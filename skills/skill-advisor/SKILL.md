@@ -19,13 +19,13 @@ Run the deterministic stack detector from this skill's `scripts/` directory:
 node "<skill-dir>/scripts/detect_stack.mjs" "<project-root>" --json
 ```
 
-Review `languages`, `frameworks`, `cloudAndDb`, `testing`, `mediaAndUi`, `ciCd`, and `recommendedQueries`.
+Review `languages`, `frameworks`, `cloudAndDb`, `testing`, `mediaAndUi`, `ciCd`, `knowledgeGraph` (`cacheStatus`, `canonicalHash`, `communities`, `owlConsistent`, `shaclViolations`), and `recommendedQueries`.
 
 ## Step 2 — Check Already-Installed Skills & Plugins (Zero Duplicates)
 
 Before querying external catalogs:
 1. Check skills and plugins already active in the current session (never recommend something already installed).
-2. Always note built-in `quality-engine` coverage (`coding-discipline`, `app-audit`, `fix-evaluator`, `audit-automation`) so generic audit/review skills are not duplicated.
+2. Always note built-in `quality-engine` coverage (`knowledge-graph`, `coding-discipline`, `app-audit`, `fix-evaluator`, `audit-automation`) so generic graph/ontology/audit/review skills are not duplicated.
 
 ## Step 3 — Query the 3 External Catalogs by Relevance
 

@@ -7,6 +7,13 @@ description: Use when planning, designing, implementing, refactoring, or debuggi
 
 Harmonizes **Quality Engine's 5 Engineering Pillars**, **Google Elephant-Goldfish Model (EGM)** upstream design rigor, **Superpowers** execution discipline, and domain specialists using an **Adaptive 3-Speed Protocol** that avoids ceremony on trivial edits while protecting complex changes.
 
+## Step 0 — First-Line Graph & Blast-Radius Pre-Check (Speed 2 & 3)
+
+Before broad codebase scanning or editing on **Speed 2** or **Speed 3** tasks:
+1. Run `node "<skill-dir>/../knowledge-graph/scripts/qe_knowledge.mjs" ensure --root . --brief` (auto-creates or incrementally refreshes `graphify-out/` without modifying app source code or `.gitignore`).
+2. Read `graphify-out/FIRST_LINE_BRIEF.md` (< 1,200 tokens) to see OWL consistency, SHACL violations/warnings, top hubs, and verified repair hints.
+3. Run `query "<topic>"`, `explain <target>`, or `blast-radius <files...>` before opening raw files broadly.
+
 ## Step 1 — Classify Change Speed
 
 | Speed | When to Apply | Required Protocol |

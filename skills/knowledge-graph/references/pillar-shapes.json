@@ -1,0 +1,128 @@
+{
+  "version": "2.0.0",
+  "title": "Quality Engine 5-Pillar SHACL Core Shapes",
+  "description": "Post-reasoning W3C SHACL Core shapes evaluated across A-Box union T-Box union Inferred graphs.",
+  "shapes": [
+    {
+      "id": "qe:SensitiveCollectionGuardShape",
+      "severity": "sh:Violation",
+      "pillar": "Pillar 2 (Security & RBAC)",
+      "targetClasses": ["qe:SensitiveCollection"],
+      "description": "Sensitive and financial collections must never be publicly writable and must be guarded by a security rule when a rules file exists.",
+      "checks": [
+        {
+          "kind": "forbiddenType",
+          "class": "qe:PublicWritableCollection",
+          "message": "Sensitive collection is inferred to be PublicWritableCollection (allow write without auth guard)."
+        },
+        {
+          "kind": "requirePropertyWhenHasRules",
+          "property": "qe:guardedByRule",
+          "message": "Sensitive collection lacks an explicit security rule guard (qe:guardedByRule) while a rules file is present."
+        }
+      ],
+      "repairHint": "Restrict write access in firestore.rules/storage.rules to authenticated owners or authorized roles."
+    },
+    {
+      "id": "qe:FinancialAtomicityShape",
+      "severity": "sh:Violation",
+      "pillar": "Pillar 3 (Financial Integrity)",
+      "targetClasses": ["qe:FinancialMutation"],
+      "description": "Inferred financial mutations must execute inside an atomic transaction or trusted server code.",
+      "checks": [
+        {
+          "kind": "forbiddenType",
+          "class": "qe:NonAtomicWrite",
+          "message": "Financial mutation executes as a non-atomic client-side write (qe:NonAtomicWrite)."
+        }
+      ],
+      "repairHint": "Wrap the write in runTransaction(...) or move it to a server-side callable/webhook handler."
+    },
+    {
+      "id": "qe:PackageCycleShape",
+      "severity": "sh:Violation",
+      "pillar": "Pillar 1 (Architecture)",
+      "targetClasses": ["qe:Package"],
+      "description": "Packages must not participate in circular dependency cycles.",
+      "checks": [
+        {
+          "kind": "propertyNotEquals",
+          "property": "qe:inPackageCycle",
+          "value": "true",
+          "message": "Package participates in a circular dependency cycle."
+        }
+      ],
+      "repairHint": "Extract shared contracts/helpers into a leaf shared package to break the dependency cycle."
+    },
+    {
+      "id": "qe:BoundaryValidationShape",
+      "severity": "sh:Warning",
+      "pillar": "Pillar 2 (Security & Boundary Validation)",
+      "targetClasses": ["qe:Entrypoint", "qe:CallableEndpoint", "qe:WebhookEndpoint"],
+      "description": "External entrypoints and endpoints should validate input schemas and enforce auth/signature guards.",
+      "checks": [
+        {
+          "kind": "propertyNotEquals",
+          "property": "qe:hasSchemaValidation",
+          "value": "false",
+          "message": "Boundary entrypoint lacks detected input schema validation."
+        },
+        {
+          "kind": "propertyNotEquals",
+          "property": "qe:hasAuthGuard",
+          "value": "false",
+          "message": "Boundary entrypoint lacks detected authentication or signature guard."
+        }
+      ],
+      "repairHint": "Add schema parsing (e.g., Zod/Joi/Ajv) and auth/HMAC verification before processing input."
+    },
+    {
+      "id": "qe:CleanArchitectureUIShape",
+      "severity": "sh:Warning",
+      "pillar": "Pillar 1 (Clean Architecture)",
+      "targetClasses": ["qe:UIComponent"],
+      "description": "UI components should delegate direct database writes to domain services or headless hooks.",
+      "checks": [
+        {
+          "kind": "propertyNotEquals",
+          "property": "qe:performsDirectWrite",
+          "value": "true",
+          "message": "UI component performs a direct client-side database write instead of calling a service or hook."
+        }
+      ],
+      "repairHint": "Move the database write into a domain service module or headless hook."
+    },
+    {
+      "id": "qe:RealtimeCleanupShape",
+      "severity": "sh:Warning",
+      "pillar": "Pillar 4 (Resource Hygiene)",
+      "targetClasses": ["qe:RealtimeSubscriber"],
+      "description": "Modules registering realtime listeners, events, or intervals should expose cleanup/unsubscribe disposers.",
+      "checks": [
+        {
+          "kind": "propertyNotEquals",
+          "property": "qe:missingCleanup",
+          "value": "true",
+          "message": "Realtime subscriber registers listeners without a detected unsubscribe or cleanup disposer."
+        }
+      ],
+      "repairHint": "Return an unsubscribe/clearInterval/removeEventListener disposer on unmount or teardown."
+    },
+    {
+      "id": "qe:CriticalHubTestShape",
+      "severity": "sh:Warning",
+      "pillar": "Pillar 5 (Reliability & Testing)",
+      "targetClasses": ["qe:CriticalModule"],
+      "description": "High fan-in critical hub modules should have direct test suite coverage.",
+      "checks": [
+        {
+          "kind": "propertyNotEquals",
+          "property": "qe:hasTestCoverage",
+          "value": "false",
+          "message": "Critical architectural hub module has no detected direct test coverage."
+        }
+      ],
+      "repairHint": "Add a unit or integration test suite importing and verifying the hub module."
+    }
+  ]
+}

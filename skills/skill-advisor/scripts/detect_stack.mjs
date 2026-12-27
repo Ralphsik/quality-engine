@@ -3,6 +3,7 @@
 // Usage: node detect_stack.mjs [projectDir] [--json]
 import fs from 'node:fs';
 import path from 'node:path';
+import { ensureKnowledgeBase } from '../../knowledge-graph/scripts/qe_knowledge.mjs';
 
 const args = process.argv.slice(2);
 const asJson = args.includes('--json');
@@ -133,6 +134,33 @@ if (mediaAndUi.has('Tailwind CSS')) skillsSh.add('tailwind');
 if (languages.has('Python')) skillsSh.add('python');
 if (cloudAndDb.has('Docker')) skillsSh.add('docker');
 
+let knowledgeGraph = {
+  cacheStatus: 'SKIPPED',
+  canonicalHash: null,
+  communities: 0,
+  owlConsistent: true,
+  shaclViolations: 0,
+};
+try {
+  const kb = ensureKnowledgeBase(root);
+  knowledgeGraph = {
+    cacheStatus: kb.cacheStatus,
+    canonicalHash: kb.canonicalHash,
+    communities: Array.isArray(kb.graph?.communities) ? kb.graph.communities.length : 0,
+    owlConsistent: Boolean(kb.ontologyReport?.owlConsistency?.consistent),
+    shaclViolations: Array.isArray(kb.ontologyReport?.shacl?.violations) ? kb.ontologyReport.shacl.violations.length : 0,
+  };
+} catch (err) {
+  knowledgeGraph = {
+    cacheStatus: 'UNAVAILABLE',
+    canonicalHash: null,
+    communities: 0,
+    owlConsistent: null,
+    shaclViolations: 0,
+    error: err.message,
+  };
+}
+
 const report = {
   projectDir: root,
   workspaces: pkgs.map((p) => p.dir),
@@ -142,6 +170,7 @@ const report = {
   testing: [...testing],
   mediaAndUi: [...mediaAndUi],
   ciCd: [...ciCd],
+  knowledgeGraph,
   recommendedQueries: {
     googleCatalog: [...googleCatalog],
     marketplace: [...marketplace],
@@ -160,4 +189,5 @@ if (asJson) {
   console.log(`- **Testing**: ${report.testing.join(', ') || '(none)'}`);
   console.log(`- **UI & Media**: ${report.mediaAndUi.join(', ') || '(none)'}`);
   console.log(`- **CI/CD**: ${report.ciCd.join(', ') || '(none)'}`);
+  console.log(`- **Knowledge Graph**: ${knowledgeGraph.cacheStatus}, ${knowledgeGraph.communities} communities, OWL ${knowledgeGraph.owlConsistent === null ? 'n/a' : knowledgeGraph.owlConsistent ? 'consistent' : 'INCONSISTENT'}, ${knowledgeGraph.shaclViolations} SHACL violation(s)`);
 }

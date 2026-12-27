@@ -1,0 +1,89 @@
+{
+  "version": "2.0.0",
+  "namespace": "https://quality-engine.dev/ontology#",
+  "title": "Quality Engine Core T-Box Ontology",
+  "description": "Clean-room W3C RDF/RDFS/OWL 2 RL schema for software architecture, security, financial atomicity, and semantic alignment.",
+  "classes": [
+    { "id": "qe:Module", "label": "Module", "comment": "Source file or logical module in the repository." },
+    { "id": "qe:UIComponent", "label": "UI Component", "subClassOf": ["qe:Module"], "comment": "Presentation-layer UI component." },
+    { "id": "qe:HeadlessHook", "label": "Headless Hook", "subClassOf": ["qe:Module"], "comment": "State or effect hook encapsulating reusable logic." },
+    { "id": "qe:DomainService", "label": "Domain Service", "subClassOf": ["qe:Module"], "comment": "Business-logic or data-access service module." },
+    { "id": "qe:SharedModule", "label": "Shared Module", "subClassOf": ["qe:Module"], "comment": "Cross-cutting utility or shared type module." },
+    { "id": "qe:Entrypoint", "label": "Entrypoint", "subClassOf": ["qe:Module"], "comment": "Executable or external-facing boundary module or route." },
+    { "id": "qe:CallableEndpoint", "label": "Callable Endpoint", "subClassOf": ["qe:Entrypoint"], "comment": "RPC, callable cloud function, or HTTP handler endpoint." },
+    { "id": "qe:WebhookEndpoint", "label": "Webhook Endpoint", "subClassOf": ["qe:Entrypoint"], "comment": "External webhook receiver endpoint requiring signature verification." },
+    { "id": "qe:DataCollection", "label": "Data Collection", "comment": "Persistent datastore collection or table." },
+    { "id": "qe:SensitiveCollection", "label": "Sensitive Collection", "subClassOf": ["qe:DataCollection"], "comment": "Collection holding PII, credentials, roles, or privileged state." },
+    { "id": "qe:FinancialCollection", "label": "Financial Collection", "subClassOf": ["qe:SensitiveCollection"], "comment": "Collection storing monetary balances, ledgers, payouts, or payments." },
+    { "id": "qe:PublicWritableCollection", "label": "Public Writable Collection", "subClassOf": ["qe:DataCollection"], "comment": "Collection allowing unauthenticated or unrestricted writes." },
+    { "id": "qe:SecurityRule", "label": "Security Rule", "comment": "Declarative access-control rule guarding a data collection." },
+    { "id": "qe:DatabaseWrite", "label": "Database Write", "comment": "Write mutation edge targeting a persistent collection." },
+    { "id": "qe:FinancialMutation", "label": "Financial Mutation", "subClassOf": ["qe:DatabaseWrite"], "comment": "Database write inferred to target a FinancialCollection." },
+    { "id": "qe:AtomicTransactionWrite", "label": "Atomic Transaction Write", "subClassOf": ["qe:DatabaseWrite"], "comment": "Write executed inside an atomic transaction or trusted server code." },
+    { "id": "qe:NonAtomicWrite", "label": "Non-Atomic Write", "subClassOf": ["qe:DatabaseWrite"], "comment": "Client-side write executed outside an atomic transaction." },
+    { "id": "qe:SchemaValidator", "label": "Schema Validator", "comment": "Runtime input schema validation guard (Zod, Joi, Yup, Ajv)." },
+    { "id": "qe:AuthGuard", "label": "Auth Guard", "comment": "Authentication, role check, or webhook signature guard." },
+    { "id": "qe:RealtimeSubscription", "label": "Realtime Subscription", "comment": "Realtime listener, interval, or event subscription." },
+    { "id": "qe:RealtimeSubscriber", "label": "Realtime Subscriber", "subClassOf": ["qe:Module"], "comment": "Module registering one or more realtime listeners." },
+    { "id": "qe:CriticalModule", "label": "Critical Module", "subClassOf": ["qe:Module"], "comment": "High fan-in architectural hub requiring test coverage." },
+    { "id": "qe:TestSuite", "label": "Test Suite", "subClassOf": ["qe:Module"], "comment": "Automated unit or integration test module." },
+    { "id": "qe:DomainConcept", "label": "Domain Concept", "comment": "Documented architectural or business concept extracted from Markdown docs." },
+    { "id": "qe:Package", "label": "Package", "comment": "Logical package or top-level module directory." }
+  ],
+  "properties": [
+    { "id": "qe:imports", "label": "imports", "domain": "qe:Module", "range": "qe:Module", "inverseOf": "qe:importedBy" },
+    { "id": "qe:importedBy", "label": "importedBy", "domain": "qe:Module", "range": "qe:Module" },
+    { "id": "qe:calls", "label": "calls", "domain": "qe:Module", "range": "qe:Module" },
+    { "id": "qe:definesSymbol", "label": "definesSymbol", "domain": "qe:Module" },
+    { "id": "qe:dependsOnPackage", "label": "dependsOnPackage", "domain": "qe:Package", "range": "qe:Package", "transitive": true },
+    { "id": "qe:targetsCollection", "label": "targetsCollection", "domain": "qe:DatabaseWrite", "range": "qe:DataCollection", "inverseOf": "qe:targetedByWrite" },
+    { "id": "qe:targetedByWrite", "label": "targetedByWrite", "domain": "qe:DataCollection", "range": "qe:DatabaseWrite" },
+    { "id": "qe:performedBy", "label": "performedBy", "domain": "qe:DatabaseWrite", "range": "qe:Module", "inverseOf": "qe:performsWrite" },
+    { "id": "qe:performsWrite", "label": "performsWrite", "domain": "qe:Module", "range": "qe:DatabaseWrite" },
+    { "id": "qe:guardsCollection", "label": "guardsCollection", "domain": "qe:SecurityRule", "range": "qe:DataCollection", "inverseOf": "qe:guardedByRule" },
+    { "id": "qe:guardedByRule", "label": "guardedByRule", "domain": "qe:DataCollection", "range": "qe:SecurityRule" },
+    { "id": "qe:validatesInput", "label": "validatesInput", "domain": "qe:SchemaValidator", "range": "qe:Entrypoint" },
+    { "id": "qe:testsModule", "label": "testsModule", "domain": "qe:TestSuite", "range": "qe:Module", "inverseOf": "qe:testedBy" },
+    { "id": "qe:testedBy", "label": "testedBy", "domain": "qe:Module", "range": "qe:TestSuite" },
+    { "id": "qe:documents", "label": "documents", "domain": "qe:DomainConcept", "range": "qe:Module" },
+    { "id": "qe:alignsWithConcept", "label": "alignsWithConcept", "symmetric": true }
+  ],
+  "datatypeProperties": [
+    "qe:label",
+    "qe:sourceFile",
+    "qe:sourceLine",
+    "qe:guardedByPublicWriteRule",
+    "qe:inPackageCycle",
+    "qe:hasSchemaValidation",
+    "qe:hasAuthGuard",
+    "qe:performsDirectWrite",
+    "qe:missingCleanup",
+    "qe:hasTestCoverage",
+    "qe:isAtomic",
+    "qe:inServerCode",
+    "qe:allowPublicWrite",
+    "qe:allowPublicRead",
+    "qe:expression"
+  ],
+  "disjointWith": [
+    ["qe:SensitiveCollection", "qe:PublicWritableCollection"],
+    ["qe:AtomicTransactionWrite", "qe:NonAtomicWrite"]
+  ],
+  "equivalentClasses": [],
+  "propertyRestrictions": [
+    {
+      "id": "qe:FinancialMutationRestriction",
+      "onProperty": "qe:targetsCollection",
+      "someValuesFrom": "qe:FinancialCollection",
+      "inferredClass": "qe:FinancialMutation",
+      "comment": "Any DatabaseWrite targeting a FinancialCollection is inferred to be a FinancialMutation."
+    },
+    {
+      "id": "qe:PublicWritableRestriction",
+      "onProperty": "qe:guardedByPublicWriteRule",
+      "hasValue": "true",
+      "inferredClass": "qe:PublicWritableCollection",
+      "comment": "Any collection with qe:guardedByPublicWriteRule 'true' is inferred to be a PublicWritableCollection."
+    }
+  ]
+}
