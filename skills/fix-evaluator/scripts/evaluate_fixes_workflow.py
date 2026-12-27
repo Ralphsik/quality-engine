@@ -8,13 +8,38 @@ and deterministic test execution to verify whether reported fixes actually hold.
 
 import json
 import pathlib
+import shlex
 import subprocess
 
-REPO_ROOT = pathlib.Path(WORKSPACES[0]) if WORKSPACES else pathlib.Path.cwd()
+REPO_ROOT = (pathlib.Path(WORKSPACES[0]) if WORKSPACES else pathlib.Path.cwd()).resolve()
 SKILL_DIR = pathlib.Path(__file__).resolve().parent.parent
 SKILL_PARENT = SKILL_DIR.parent
 EXTRACT_SCRIPT = SKILL_DIR / "scripts" / "extract_audit_items.mjs"
 KNOWLEDGE_SCRIPT = SKILL_PARENT / "knowledge-graph" / "scripts" / "qe_knowledge.mjs"
+
+
+def resolve_within_root(raw_path, root=REPO_ROOT):
+    dest = pathlib.Path(raw_path)
+    if not dest.is_absolute():
+        dest = root / dest
+    resolved = dest.resolve()
+    try:
+        resolved.relative_to(root.resolve())
+    except ValueError as exc:
+        raise ValueError(f"Path escapes repository root: {raw_path}") from exc
+    return resolved
+
+
+def load_profile(root=REPO_ROOT):
+    profile_path = root / ".quality-engine.json"
+    if not profile_path.exists():
+        return {}
+    try:
+        parsed = json.loads(profile_path.read_text(encoding="utf-8"))
+        return parsed if isinstance(parsed, dict) else {}
+    except Exception as exc:
+        return {"_parseError": str(exc)}
+
 
 cfg = args if isinstance(args, dict) else {}
 report_path = cfg.get("report_path", "")
@@ -22,47 +47,68 @@ base_sha = cfg.get("base_sha", "")
 head_sha = cfg.get("head_sha", "HEAD")
 model_tier = cfg.get("model", "inherit")
 output_path = cfg.get("output_path")
+run_custom_tests = cfg.get("run_custom_tests") is True
 
 phase("Phase 1 — Extract Audit Items, Blast-Radius Graph/SHACL & Project Gates")
 
 cmd = ["node", str(EXTRACT_SCRIPT), "--root", str(REPO_ROOT), "--json"]
 if report_path:
-    cmd.extend(["--report", report_path])
+    safe_report = resolve_within_root(report_path, REPO_ROOT)
+    cmd.extend(["--report", str(safe_report)])
 if base_sha:
     cmd.extend(["--base", base_sha, "--head", head_sha])
 
-extract_proc = subprocess.run(cmd, cwd=str(REPO_ROOT), capture_output=True, text=True)
-context_json = extract_proc.stdout.strip() or "{}"
+try:
+    extract_proc = subprocess.run(cmd, cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=180)
+    context_json = extract_proc.stdout.strip() or "{}"
+except subprocess.TimeoutExpired:
+    context_json = json.dumps({"error": "extract_audit_items timed out after 180s"})
+except Exception as exc:
+    context_json = json.dumps({"error": str(exc)})
 
 blast_cmd = ["node", str(KNOWLEDGE_SCRIPT), "blast-radius", "--root", str(REPO_ROOT)]
 if base_sha:
     blast_cmd.extend(["--base", base_sha, "--head", head_sha])
 blast_cmd.append("--json")
 
-blast_proc = subprocess.run(blast_cmd, cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=180)
-blast_raw = blast_proc.stdout.strip() or "{}"
 try:
-    blast_data = json.loads(blast_raw)
+    blast_proc = subprocess.run(blast_cmd, cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=180)
+    blast_raw = blast_proc.stdout.strip() or "{}"
+    try:
+        blast_data = json.loads(blast_raw)
+    except Exception as exc:
+        blast_data = {"parseError": str(exc), "stderr": blast_proc.stderr[:1000]}
+except subprocess.TimeoutExpired:
+    blast_data = {"error": "blast-radius timed out after 180s"}
 except Exception as exc:
-    blast_data = {"parseError": str(exc), "stderr": blast_proc.stderr[:1000]}
+    blast_data = {"error": str(exc)}
 blast_json = json.dumps(blast_data, ensure_ascii=False, indent=2)
 
-profile_path = REPO_ROOT / ".quality-engine.json"
-profile = json.loads(profile_path.read_text(encoding="utf-8")) if profile_path.exists() else {}
+profile = load_profile(REPO_ROOT)
+if isinstance(profile.get("knowledgeDir"), str) and profile["knowledgeDir"].strip():
+    resolve_within_root(profile["knowledgeDir"], REPO_ROOT)
+
 test_results = []
-for test_cmd in profile.get("customTests", []):
-    try:
-        proc = subprocess.run(
-            test_cmd,
-            shell=True,
-            cwd=str(REPO_ROOT),
-            capture_output=True,
-            text=True,
-            timeout=180,
-        )
-        test_results.append({"cmd": test_cmd, "code": proc.returncode, "tail": (proc.stdout + "\n" + proc.stderr)[-1500:]})
-    except Exception as exc:
-        test_results.append({"cmd": test_cmd, "code": -1, "tail": str(exc)})
+if run_custom_tests and isinstance(profile.get("customTests"), list):
+    for test_cmd in profile["customTests"]:
+        if not isinstance(test_cmd, str) or not test_cmd.strip():
+            test_results.append({"cmd": test_cmd, "code": -1, "tail": "Invalid customTest: expected non-empty string"})
+            continue
+        try:
+            argv = shlex.split(test_cmd)
+            proc = subprocess.run(
+                argv,
+                shell=False,
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                timeout=180,
+            )
+            test_results.append({"cmd": test_cmd, "code": proc.returncode, "tail": (proc.stdout + "\n" + proc.stderr)[-1500:]})
+        except subprocess.TimeoutExpired:
+            test_results.append({"cmd": test_cmd, "code": -1, "tail": "Command timed out after 180s"})
+        except Exception as exc:
+            test_results.append({"cmd": test_cmd, "code": -1, "tail": str(exc)})
 
 phase("Phase 2 — Zero-Memory Goldfish Fix Verification")
 
@@ -126,9 +172,7 @@ final_eval = await agent(
 )
 
 if output_path:
-    dest = pathlib.Path(output_path)
-    if not dest.is_absolute():
-        dest = REPO_ROOT / dest
+    dest = resolve_within_root(output_path, REPO_ROOT)
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(final_eval, encoding="utf-8")
 

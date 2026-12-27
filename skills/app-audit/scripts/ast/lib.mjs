@@ -56,8 +56,8 @@ export function resolveRoot(root) {
 export function git(root, args) {
   try {
     return execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] });
-  } catch {
-    return fail(`"git ${args.join(' ')}" failed in ${root} (git repository required)`);
+  } catch (err) {
+    throw new Error(`"git ${args.join(' ')}" failed in ${root} (git repository required): ${err.message}`);
   }
 }
 
@@ -70,9 +70,10 @@ export function gitFiles(root, { untracked = false } = {}) {
 
 export function isIgnoredByGit(root, relPath) {
   try {
-    execFileSync('git', ['check-ignore', '-q', relPath], { cwd: root, stdio: 'ignore' });
+    execFileSync('git', ['check-ignore', '-q', '--', relPath], { cwd: root, stdio: 'ignore' });
     return true;
-  } catch {
+  } catch (err) {
+    void err;
     return false;
   }
 }
@@ -80,7 +81,8 @@ export function isIgnoredByGit(root, relPath) {
 export function readText(file) {
   try {
     return fs.readFileSync(file, 'utf8');
-  } catch {
+  } catch (err) {
+    void err;
     return null;
   }
 }

@@ -1,10 +1,21 @@
 {
   "name": "quality-engine",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": false,
   "type": "module",
   "description": "Unified engineering standard & AI agent plugin: clean-room Graphify + OntoSource + Ontosphere knowledge graph & formal OWL/SHACL first-line gate, 5 Engineering Pillars, EGM + Superpowers coding discipline with 26 stack guides, 360° & pre-prod audits with zero-memory Goldfish review, fix evaluation, opt-in automation, and stack-aware skill advisor.",
   "license": "Apache-2.0",
+  "files": [
+    "LICENSE",
+    "README.md",
+    "install.sh",
+    "plugin.json",
+    ".plugin/",
+    ".claude-plugin/",
+    "assets/",
+    "rules/",
+    "skills/"
+  ],
   "repository": {
     "type": "git",
     "url": "https://github.com/Ralphsik/quality-engine.git"

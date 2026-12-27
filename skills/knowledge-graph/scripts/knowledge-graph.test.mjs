@@ -8,16 +8,18 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { queryGraph, findShortestPath, explainEntity, computeBlastRadius } from './graph_builder.mjs';
-import { RdfDataset, NAMED_GRAPHS } from './rdf_store.mjs';
-import { buildAndReasonOntology } from './ontology_engine.mjs';
+import { RdfDataset, NAMED_GRAPHS, isLiteralTerm } from './rdf_store.mjs';
+import { buildAndReasonOntology, modifyOntologyAxiom } from './ontology_engine.mjs';
 import { ensureKnowledgeBase, getLensContext, computeGitBlastRadius } from './qe_knowledge.mjs';
 import { MCP_TOOLS, handleMcpRequest } from './mcp_server.mjs';
+import { extractAuditItems } from '../../fix-evaluator/scripts/extract_audit_items.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, '../../..');
 const MCP_SCRIPT = path.join(HERE, 'mcp_server.mjs');
 const QUICK_GATE_SCRIPT = path.join(REPO_ROOT, 'skills/audit-automation/scripts/quick_gate.mjs');
 const DETECT_STACK_SCRIPT = path.join(REPO_ROOT, 'skills/skill-advisor/scripts/detect_stack.mjs');
+const EXTRACT_SCRIPT = path.join(REPO_ROOT, 'skills/fix-evaluator/scripts/extract_audit_items.mjs');
 
 const EXPECTED_MCP_TOOLS = [
   'ensure_knowledge_base', 'get_first_line_brief', 'query_subgraph', 'trace_path',
@@ -296,4 +298,119 @@ test('integrates with quick_gate.mjs and detect_stack.mjs blocking on violations
   assert.equal(fixedStack.status, 0);
   assert.equal(fixedStack.json.knowledgeGraph.owlConsistent, true);
   assert.equal(fixedStack.json.knowledgeGraph.shaclViolations, 0);
+});
+
+test('rejects path traversal in MCP resolveRoot and profile knowledgeDir', () => {
+  const tmpRoot = createFixtureRepo({ fixed: true });
+  const escRel = handleMcpRequest({
+    jsonrpc: '2.0', id: 20, method: 'tools/call',
+    params: { name: 'canonicalize_graph', arguments: { root: '../..' } },
+  }, { root: tmpRoot });
+  assert.equal(escRel.result.isError, true);
+  assert.match(escRel.result.content[0].text, /Path traversal rejected/i);
+
+  const escAbs = handleMcpRequest({
+    jsonrpc: '2.0', id: 21, method: 'tools/call',
+    params: { name: 'canonicalize_graph', arguments: { root: os.tmpdir() } },
+  }, { root: tmpRoot });
+  assert.equal(escAbs.result.isError, true);
+
+  fs.writeFileSync(path.join(tmpRoot, '.quality-engine.json'), JSON.stringify({ knowledgeDir: '../escaped-out' }), 'utf8');
+  assert.throws(() => ensureKnowledgeBase(tmpRoot), /Invalid knowledgeDir/i);
+});
+
+test('rejects git option injection in qe_knowledge and extract_audit_items', () => {
+  const tmpRoot = createFixtureRepo({ fixed: true });
+  assert.throws(() => computeGitBlastRadius(tmpRoot, { baseSha: '--output=/tmp/pwn' }), /Invalid git baseSha/i);
+  assert.throws(() => computeGitBlastRadius(tmpRoot, { baseSha: 'HEAD', headSha: 'a..b' }), /Invalid git headSha/i);
+  assert.throws(() => extractAuditItems({ root: tmpRoot, baseSha: '--exec=sh' }), /Invalid git baseSha/i);
+  assert.throws(() => execFileSync(process.execPath, [EXTRACT_SCRIPT, '--root', tmpRoot, '--base', '--output=/tmp/x'], { encoding: 'utf8', stdio: 'pipe' }));
+});
+
+test('excludes test-fixture writes from production collections (no phantom orders/wallets)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qe-fixture-excl-'));
+  tempDirs.push(dir);
+  fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'src/app.js'), 'export function add(a, b) { return a + b; }\n');
+  fs.writeFileSync(path.join(dir, 'src/app.test.js'), `${BROKEN_WALLET}\nconst r = doc(db, 'orders', id); await updateDoc(r, { ok: 1 });\n`);
+  git(dir, ['init', '-q']);
+  git(dir, ['add', '-A']);
+  git(dir, ['commit', '-q', '-m', 'init']);
+
+  const kb = ensureKnowledgeBase(dir);
+  const cols = kb.graph.nodes.filter((n) => n.type === 'collection').map((n) => n.name);
+  assert.deepEqual(cols, []);
+  assert.equal(kb.graph.edges.filter((e) => e.type === 'WRITES_COLLECTION').length, 0);
+  assert.deepEqual(kb.ontologyReport.semanticDrift.undocumentedSensitiveCollections, []);
+});
+
+test('extracts Python modules/symbols/imports and marks 0-active-shape SHACL as INCONCLUSIVE', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qe-py-test-'));
+  tempDirs.push(dir);
+  fs.mkdirSync(path.join(dir, 'pkg'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'tests'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'pkg/math_ops.py'), 'def add(a, b):\n    return a + b\n\nclass Calculator:\n    pass\n');
+  fs.writeFileSync(path.join(dir, 'pkg/worker.py'), 'from .math_ops import add\n\ndef run():\n    return add(1, 2)\n');
+  fs.writeFileSync(path.join(dir, 'tests/test_worker.py'), 'from pkg.worker import run\n\ndef test_run():\n    assert run() == 3\n');
+
+  const kb = ensureKnowledgeBase(dir);
+  assert.ok(kb.graph.stats.moduleCount >= 3, `Expected >=3 Python modules, got ${kb.graph.stats.moduleCount}`);
+  assert.ok(kb.graph.stats.symbolCount >= 3, `Expected >=3 Python symbols, got ${kb.graph.stats.symbolCount}`);
+  assert.ok(kb.graph.edges.some((e) => e.type === 'IMPORTS' && e.from === 'mod:pkg/worker.py' && e.to === 'mod:pkg/math_ops.py'));
+  assert.ok(kb.graph.edges.some((e) => e.type === 'TESTS_MODULE' && e.from === 'mod:tests/test_worker.py' && e.to === 'mod:pkg/worker.py'));
+  assert.equal(kb.ontologyReport.shacl.status, 'INCONCLUSIVE');
+  assert.match(kb.firstLineBrief, /INCONCLUSIVE/);
+});
+
+test('runs quick_gate.mjs on non-git directories and catches secrets without silent exit 0', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qe-nongit-gate-'));
+  tempDirs.push(dir);
+  fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'src/index.js'), 'export const ok = true;\n');
+
+  const clean = runNodeJson(QUICK_GATE_SCRIPT, ['.', '--json'], dir);
+  assert.equal(clean.status, 0);
+  assert.equal(clean.json.checks.knowledgeOntology.ran, true);
+  assert.equal(clean.json.checks.secretScan.ran, true);
+  assert.equal(clean.json.checks.codeHygiene.ran, true);
+
+  fs.writeFileSync(path.join(dir, 'src/leak.js'), `export const k = "${'AI'}za${'A'.repeat(35)}";\n`);
+  const leaked = runNodeJson(QUICK_GATE_SCRIPT, ['.', '--json'], dir);
+  assert.notEqual(leaked.status, 0);
+  assert.equal(leaked.json.ok, false);
+  assert.ok(leaked.json.checks.secretScan.hits.includes('src/leak.js'));
+});
+
+test('preserves full path on unstaged git status --porcelain in extract_audit_items.mjs', () => {
+  const tmpRoot = createFixtureRepo({ fixed: true });
+  fs.appendFileSync(path.join(tmpRoot, 'src/wallet.js'), '// unstaged modification\n', 'utf8');
+  const res = runNodeJson(EXTRACT_SCRIPT, ['--root', tmpRoot, '--json'], tmpRoot);
+  assert.equal(res.status, 0);
+  assert.ok(res.json.changedFiles.includes('src/wallet.js'), `Got corrupted changedFiles: ${JSON.stringify(res.json.changedFiles)}`);
+});
+
+test('handles Firestore rule edge cases, strict RDF validation, cache invalidation, and MCP protocol checks', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qe-rules-mcp-'));
+  tempDirs.push(dir);
+  const rules = "rules_version = '2';\nservice cloud.firestore {\n  match /databases/{database}/documents {\n    match /orders/{id} { allow write: if isAdmin() && resource.data.active == true; }\n    match /logs/{id} { allow delete: if true; }\n    match /{document=**} { allow write: if true; }\n  }\n}\n";
+  fs.writeFileSync(path.join(dir, 'firestore.rules'), rules, 'utf8');
+  fs.writeFileSync(path.join(dir, 'index.js'), 'export const x = 1;\n', 'utf8');
+
+  const kb = ensureKnowledgeBase(dir);
+  const byCol = new Map(kb.graph.nodes.filter((n) => n.type === 'security_rule').map((r) => [r.collection, r]));
+  assert.equal(byCol.get('orders')?.allowPublicWrite, false);
+  assert.equal(byCol.get('logs')?.allowPublicWrite, true);
+  assert.equal(byCol.get('*')?.allowPublicWrite, true);
+
+  assert.equal(isLiteralTerm('"http://example.com"'), true);
+  assert.throws(() => modifyOntologyAxiom(kb.paths.ontoDir, { op: 'add', subject: '_:bad node', predicate: 'rdf:type', object: 'qe:Module' }));
+  modifyOntologyAxiom(kb.paths.ontoDir, { op: 'add', subject: 'proj:custom_mod', predicate: 'rdf:type', object: 'qe:Module' });
+  const afterAxiom = ensureKnowledgeBase(dir);
+  assert.notEqual(afterAxiom.cacheStatus, 'CACHE_HIT');
+
+  assert.equal(handleMcpRequest({ jsonrpc: '1.0', id: 1, method: 'ping' }, { root: dir }).error.code, -32600);
+  assert.equal(handleMcpRequest({ jsonrpc: '2.0', method: 'ping' }, { root: dir }), null);
+  assert.equal(handleMcpRequest({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'canonicalize_graph', arguments: ['bad'] } }, { root: dir }).error.code, -32602);
+  const ebr = parseToolPayload(handleMcpRequest({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'run_ebr_alignment', arguments: { threshold: 0.75 } } }, { root: dir }));
+  assert.equal(ebr.semanticDrift.threshold, 0.75);
 });

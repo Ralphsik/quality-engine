@@ -15,20 +15,46 @@ Phases:
 
 import json
 import pathlib
+import shlex
 import subprocess
 
-REPO_ROOT = pathlib.Path(WORKSPACES[0]) if WORKSPACES else pathlib.Path.cwd()
+REPO_ROOT = (pathlib.Path(WORKSPACES[0]) if WORKSPACES else pathlib.Path.cwd()).resolve()
 SKILL_DIR = pathlib.Path(__file__).resolve().parent.parent
 SKILL_PARENT = SKILL_DIR.parent
 KNOWLEDGE_SCRIPT = SKILL_PARENT / "knowledge-graph" / "scripts" / "qe_knowledge.mjs"
 AST_DIR = SKILL_DIR / "scripts" / "ast"
-LENSES_DIR = SKILL_DIR / "references" / "lenses"
+LENSES_DIR = (SKILL_DIR / "references" / "lenses").resolve()
 TEMPLATE_PATH = SKILL_DIR / "references" / "report-template.md"
+
+
+def resolve_within_root(raw_path, root=REPO_ROOT):
+    dest = pathlib.Path(raw_path)
+    if not dest.is_absolute():
+        dest = root / dest
+    resolved = dest.resolve()
+    try:
+        resolved.relative_to(root.resolve())
+    except ValueError as exc:
+        raise ValueError(f"Path escapes allowed root: {raw_path}") from exc
+    return resolved
+
+
+def load_profile(root=REPO_ROOT):
+    profile_path = root / ".quality-engine.json"
+    if not profile_path.exists():
+        return {}
+    try:
+        parsed = json.loads(profile_path.read_text(encoding="utf-8"))
+        return parsed if isinstance(parsed, dict) else {}
+    except Exception as exc:
+        return {"_parseError": str(exc)}
+
 
 cfg = args if isinstance(args, dict) else {}
 mode = cfg.get("mode", "preprod")
 requested_lenses = cfg.get("lenses") or []
 skip_goldfish = bool(cfg.get("skip_goldfish", False))
+run_live_probe = cfg.get("run_live_probe") is True
 model_tier = cfg.get("model", "inherit")
 output_path = cfg.get("output_path")
 
@@ -50,8 +76,25 @@ MODE_LENSES = {
         "cloud-cost-perf",
     ],
 }
+ALLOWED_LENSES = set(MODE_LENSES["preprod"])
 
-active_lenses = requested_lenses if mode == "targeted" and requested_lenses else MODE_LENSES.get(mode, MODE_LENSES["preprod"])
+
+def validate_requested_lenses(lenses):
+    if not isinstance(lenses, list):
+        raise ValueError("lenses must be a list of allowed lens names")
+    validated = []
+    for lens in lenses:
+        if not isinstance(lens, str) or lens not in ALLOWED_LENSES:
+            raise ValueError(f"Unsupported or invalid lens name: {lens!r}")
+        validated.append(lens)
+    return validated
+
+
+active_lenses = (
+    validate_requested_lenses(requested_lenses)
+    if mode == "targeted" and requested_lenses
+    else MODE_LENSES.get(mode, MODE_LENSES["preprod"])
+)
 
 
 def run_cmd(cmd_list, timeout_sec=120, max_stdout=12000):
@@ -70,6 +113,8 @@ def run_cmd(cmd_list, timeout_sec=120, max_stdout=12000):
             "stdout": stdout,
             "stderr": proc.stderr[:2000],
         }
+    except subprocess.TimeoutExpired:
+        return {"cmd": " ".join(cmd_list), "code": -1, "stdout": "", "stderr": f"Timed out after {timeout_sec}s"}
     except Exception as exc:
         return {"cmd": " ".join(cmd_list), "code": -1, "stdout": "", "stderr": str(exc)}
 
@@ -89,35 +134,41 @@ def parse_json_output(raw_result):
 # ---------------------------------------------------------------------------
 phase("Phase 0 — Knowledge Graph & Formal OWL/SHACL Gate")
 
-profile_path = REPO_ROOT / ".quality-engine.json"
-profile = json.loads(profile_path.read_text(encoding="utf-8")) if profile_path.exists() else {}
+profile = load_profile(REPO_ROOT)
+raw_know_dir = profile.get("knowledgeDir", "graphify-out")
+if not isinstance(raw_know_dir, str) or not raw_know_dir.strip():
+    raw_know_dir = "graphify-out"
+safe_knowledge_dir = resolve_within_root(raw_know_dir, REPO_ROOT)
 
 knowledge_raw = run_cmd(
     ["node", str(KNOWLEDGE_SCRIPT), "ensure", "--root", str(REPO_ROOT), "--json"],
     timeout_sec=180,
     max_stdout=None,
 )
+knowledge_proc_code = knowledge_raw.get("code", -1)
 knowledge_data = parse_json_output(knowledge_raw)
 first_line_brief = knowledge_data.get("firstLineBrief", "")
 if not first_line_brief:
-    brief_path = REPO_ROOT / profile.get("knowledgeDir", "graphify-out") / "FIRST_LINE_BRIEF.md"
+    brief_path = safe_knowledge_dir / "FIRST_LINE_BRIEF.md"
     if brief_path.exists():
         first_line_brief = brief_path.read_text(encoding="utf-8")
 
 ontology_report = knowledge_data.get("ontologyReport") or {}
 owl_consistency = ontology_report.get("owlConsistency") or {}
 shacl_report = ontology_report.get("shacl") or {}
-owl_consistent = bool(owl_consistency.get("consistent", True)) if "consistent" in owl_consistency else None
+owl_consistent = (owl_consistency.get("consistent") is True) if "consistent" in owl_consistency else None
 shacl_violations = shacl_report.get("violations") or []
 shacl_warnings = shacl_report.get("warnings") or []
 canonical_hash = knowledge_data.get("canonicalHash", "")
 
 knowledge_summary = {
     "ok": knowledge_data.get("ok"),
+    "procCode": knowledge_proc_code,
     "cacheStatus": knowledge_data.get("cacheStatus", "UNKNOWN"),
     "canonicalHash": canonical_hash,
     "graphSummary": knowledge_data.get("graphSummary") or {},
     "owlConsistency": owl_consistency,
+    "shaclStatus": shacl_report.get("status", "UNKNOWN"),
     "shaclViolationCount": len(shacl_violations),
     "shaclWarningCount": len(shacl_warnings),
     "shaclViolations": shacl_violations[:30],
@@ -130,7 +181,7 @@ if knowledge_data.get("parseError"):
     knowledge_summary["error"] = knowledge_data["parseError"]
 
 log(
-    f"Phase 0 complete (cache={knowledge_summary['cacheStatus']}, "
+    f"Phase 0 complete (code={knowledge_proc_code}, cache={knowledge_summary['cacheStatus']}, "
     f"owlConsistent={owl_consistent}, shaclViolations={len(shacl_violations)})."
 )
 
@@ -149,8 +200,9 @@ if mode == "architecture":
     probe_outputs["duplicates"] = run_cmd(["node", str(AST_DIR / "duplicates.mjs"), "--root", str(REPO_ROOT)], max_stdout=4000)
     probe_outputs["dataWrites"] = run_cmd(["node", str(AST_DIR / "data-writes.mjs"), "--root", str(REPO_ROOT)], max_stdout=4000)
 
-if profile.get("liveProbe") and mode == "preprod":
-    probe_outputs["liveProbe"] = run_cmd(profile["liveProbe"].split(), timeout_sec=180, max_stdout=4000)
+live_probe_cmd = profile.get("liveProbe")
+if run_live_probe and isinstance(live_probe_cmd, str) and live_probe_cmd.strip() and mode == "preprod":
+    probe_outputs["liveProbe"] = run_cmd(shlex.split(live_probe_cmd), timeout_sec=180, max_stdout=4000)
 
 probe_json = json.dumps(probe_outputs, ensure_ascii=False, indent=2)
 log(f"Phase 1 complete (lenses: {', '.join(active_lenses)}).")
@@ -175,7 +227,7 @@ DOMAIN_SCHEMA = {
 
 lens_tasks = []
 for name in active_lenses:
-    lens_file = LENSES_DIR / f"{name}.md"
+    lens_file = resolve_within_root(f"{name}.md", LENSES_DIR)
     if not lens_file.exists():
         continue
     lens_raw = run_cmd(
@@ -293,14 +345,14 @@ if not skip_goldfish:
 # ---------------------------------------------------------------------------
 phase("Phase 4 — Elephant Consolidation & Verdict")
 
-formal_gate_blocked = (owl_consistent is False) or (len(shacl_violations) > 0)
+formal_gate_blocked = (owl_consistent is not True) or (len(shacl_violations) > 0) or (knowledge_proc_code != 0)
 template_text = TEMPLATE_PATH.read_text(encoding="utf-8")
 final_report = await agent(
     prompt=(
         "You are the final Audit Controller (Elephant role — synthesis & arbitration).\n"
         "1. Keep ONLY factually confirmed P0/P1 blockers (exclude rejected false positives, include Goldfish blind spots).\n"
-        "2. Set Verdict = GO ONLY if ALL three hold: 0 confirmed P0 blockers, 0 critical SHACL `sh:Violation`, AND 0 OWL inconsistency; otherwise NO-GO.\n"
-        f"   Observed formal gate status: owlConsistent={owl_consistent}, shaclViolationCount={len(shacl_violations)}, "
+        "2. Set Verdict = GO ONLY if ALL three hold: 0 confirmed P0 blockers, 0 critical SHACL `sh:Violation`, AND 0 OWL inconsistency (and Phase 0 succeeded with exit code 0); otherwise NO-GO.\n"
+        f"   Observed formal gate status: procCode={knowledge_proc_code}, owlConsistent={owl_consistent}, shaclViolationCount={len(shacl_violations)}, "
         f"formalGateBlocked={formal_gate_blocked}, canonicalHash={canonical_hash}.\n"
         "3. Explicitly separate confirmed technical blockers from `human_tradeoffs`.\n"
         "4. Include the Formal Graph/OWL/SHACL Gate and Canonical SHA-256 rows from the template.\n\n"
@@ -317,9 +369,7 @@ final_report = await agent(
 )
 
 if output_path:
-    dest = pathlib.Path(output_path)
-    if not dest.is_absolute():
-        dest = REPO_ROOT / dest
+    dest = resolve_within_root(output_path, REPO_ROOT)
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(final_report, encoding="utf-8")
 

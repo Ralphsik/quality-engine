@@ -23,9 +23,10 @@ export const PREFIXES = Object.freeze({
 });
 
 const PREFIX_ENTRIES = Object.entries(PREFIXES);
-const CURIE_RE = /^([a-z][a-z0-9_-]*):([^\s<>"]+)$/i;
-const FULL_IRI_RE = /^(https?|urn):[^\s<>"]+$/i;
-const QUOTED_LITERAL_RE = /^"((?:\\.|[^"\\])*)"(?:\^\^([^\s]+)|@([a-zA-Z0-9-]+))?$/;
+const BLANK_NODE_RE = /^_:[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
+const CURIE_RE = /^([a-z][a-z0-9_-]*):([A-Za-z0-9_./#-]+)$/i;
+const FULL_IRI_RE = /^(https?|urn):[^\s<>"{}|\\^`\x00-\x20]+$/i;
+const QUOTED_LITERAL_RE = /^"((?:\\.|[^"\\])*)"(?:\^\^([^\s]+)|@([a-zA-Z]{2,8}(?:-[a-zA-Z0-9]{1,8})*))?$/;
 const PN_LOCAL_RE = /^[A-Za-z_][A-Za-z0-9_.-]*$/;
 
 function sha256(text) {
@@ -46,11 +47,38 @@ function codeUnitSort(a, b) {
 }
 
 export function isBlankNode(term) {
-  return typeof term === 'string' && term.startsWith('_:');
+  return typeof term === 'string' && BLANK_NODE_RE.test(term);
+}
+
+export function isValidIriOrCurie(term) {
+  if (typeof term !== 'string' || !term) return false;
+  if (FULL_IRI_RE.test(term)) return true;
+  const curie = term.match(CURIE_RE);
+  return Boolean(curie && Object.hasOwn(PREFIXES, curie[1]));
+}
+
+export function assertValidAxiomTerms({ subject, predicate, object }) {
+  if (typeof subject !== 'string' || (!isBlankNode(subject) && !isValidIriOrCurie(subject))) {
+    throw new Error(`Invalid RDF subject term: ${JSON.stringify(subject)}`);
+  }
+  if (typeof predicate !== 'string' || !isValidIriOrCurie(predicate)) {
+    throw new Error(`Invalid RDF predicate term: ${JSON.stringify(predicate)}`);
+  }
+  if (typeof object !== 'string' || object.length === 0 || object.includes('\0')) {
+    throw new Error('Invalid RDF object term: expected non-empty string without NUL');
+  }
+  if (object.startsWith('_:') && !isBlankNode(object)) {
+    throw new Error(`Invalid RDF blank node object: ${JSON.stringify(object)}`);
+  }
+  const lit = object.match(QUOTED_LITERAL_RE);
+  if (lit && lit[2] && !isValidIriOrCurie(lit[2])) {
+    throw new Error(`Invalid RDF literal datatype: ${JSON.stringify(lit[2])}`);
+  }
 }
 
 export function isLiteralTerm(term) {
   if (typeof term !== 'string') return false;
+  if (QUOTED_LITERAL_RE.test(term)) return true;
   if (isBlankNode(term) || FULL_IRI_RE.test(term)) return false;
   const curie = term.match(CURIE_RE);
   if (curie && Object.hasOwn(PREFIXES, curie[1])) return false;
@@ -79,9 +107,10 @@ function formatNQuadTerm(term) {
   if (isBlankNode(s)) return s;
   const lit = s.match(QUOTED_LITERAL_RE);
   if (lit) {
-    if (lit[2]) return `"${lit[1]}"^^<${expandTerm(lit[2])}>`;
+    if (lit[2] && isValidIriOrCurie(lit[2])) return `"${lit[1]}"^^<${expandTerm(lit[2])}>`;
     if (lit[3]) return `"${lit[1]}"@${lit[3]}`;
-    return `"${lit[1]}"`;
+    if (!lit[2]) return `"${lit[1]}"`;
+    return `"${escapeLiteral(s)}"`;
   }
   if (!isLiteralTerm(s)) return `<${expandTerm(s)}>`;
   return `"${escapeLiteral(s)}"`;
@@ -92,9 +121,10 @@ function formatTurtleTerm(term) {
   if (isBlankNode(s)) return s;
   const lit = s.match(QUOTED_LITERAL_RE);
   if (lit) {
-    if (lit[2]) return `"${lit[1]}"^^${formatTurtleTerm(lit[2])}`;
+    if (lit[2] && isValidIriOrCurie(lit[2])) return `"${lit[1]}"^^${formatTurtleTerm(lit[2])}`;
     if (lit[3]) return `"${lit[1]}"@${lit[3]}`;
-    return `"${lit[1]}"`;
+    if (!lit[2]) return `"${lit[1]}"`;
+    return `"${escapeLiteral(s)}"`;
   }
   if (isLiteralTerm(s)) return `"${escapeLiteral(s)}"`;
   const compact = compactTerm(s);
@@ -104,7 +134,7 @@ function formatTurtleTerm(term) {
 }
 
 function quadKey(s, p, o, g) {
-  return `${s}|${p}|${o}|${g}`;
+  return `${s}\0${p}\0${o}\0${g}`;
 }
 
 function normalizeGraphFilter(graphs) {
@@ -211,6 +241,9 @@ export class RdfDataset {
     const np = compactTerm(p);
     const no = compactTerm(o);
     const ng = expandTerm(g);
+    if (!isBlankNode(ns) && !isValidIriOrCurie(ns)) throw new Error(`Invalid RDF subject: ${JSON.stringify(s)}`);
+    if (!isValidIriOrCurie(np)) throw new Error(`Invalid RDF predicate: ${JSON.stringify(p)}`);
+    if (!isValidIriOrCurie(ng)) throw new Error(`Invalid RDF graph IRI: ${JSON.stringify(g)}`);
     const key = quadKey(ns, np, no, ng);
     const existing = this._quads.get(key);
     if (existing) {

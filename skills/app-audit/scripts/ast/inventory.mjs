@@ -2,7 +2,7 @@
 // Repository inventory: tracked files and line counts by extension and root folder, plus oversized source files.
 // Usage: node inventory.mjs [--root .] [--min-lines 500]
 import path from 'node:path';
-import { parseArgs, resolveRoot, gitFiles, readText, countLines, markdownTable, formatNumber, isMain } from './lib.mjs';
+import { parseArgs, resolveRoot, gitFiles, readText, countLines, markdownTable, formatNumber, isMain, fail } from './lib.mjs';
 
 const BINARY = /\.(png|jpe?g|gif|webp|avif|ico|icns|bmp|svg|woff2?|ttf|otf|eot|mp3|mp4|webm|mov|wav|pdf|zip|gz|tgz|apk|aab|jar|keystore|jks|so|dylib|bin|pak|dat|db|sqlite)$/i;
 const LOCKFILE = /(^|\/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|Podfile\.lock)$/;
@@ -61,9 +61,13 @@ function print(result, minLines) {
 }
 
 if (isMain(import.meta.url)) {
-  const options = parseArgs(process.argv.slice(2), {
-    root: { type: 'string', default: '.' },
-    'min-lines': { type: 'number', default: 500 },
-  });
-  print(inventory(resolveRoot(options.root), { minLines: options['min-lines'] }), options['min-lines']);
+  try {
+    const options = parseArgs(process.argv.slice(2), {
+      root: { type: 'string', default: '.' },
+      'min-lines': { type: 'number', default: 500 },
+    });
+    print(inventory(resolveRoot(options.root), { minLines: options['min-lines'] }), options['min-lines']);
+  } catch (err) {
+    fail(err.message);
+  }
 }

@@ -289,17 +289,21 @@ function print(result, limit) {
 }
 
 if (isMain(import.meta.url)) {
-  const options = parseArgs(process.argv.slice(2), {
-    root: { type: 'string', default: '.' },
-    package: { type: 'list' },
-    entry: { type: 'list' },
-    limit: { type: 'number', default: 300 },
-    'include-tests': { type: 'boolean', default: false },
-    json: { type: 'string', default: null },
-  });
-  const result = analyzeImports(resolveRoot(options.root), {
-    packages: options.package, entries: options.entry, includeTests: options['include-tests'],
-  });
-  if (options.json) fs.writeFileSync(options.json, JSON.stringify(result, null, 2));
-  print(result, options.limit);
+  try {
+    const options = parseArgs(process.argv.slice(2), {
+      root: { type: 'string', default: '.' },
+      package: { type: 'list' },
+      entry: { type: 'list' },
+      limit: { type: 'number', default: 300 },
+      'include-tests': { type: 'boolean', default: false },
+      json: { type: 'string', default: null },
+    });
+    const result = analyzeImports(resolveRoot(options.root), {
+      packages: options.package, entries: options.entry, includeTests: options['include-tests'],
+    });
+    if (options.json) fs.writeFileSync(options.json, JSON.stringify(result, null, 2));
+    print(result, options.limit);
+  } catch (err) {
+    fail(err.message);
+  }
 }

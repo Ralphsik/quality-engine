@@ -1,10 +1,11 @@
 {
-  "version": "2.0.0",
+  "version": "2.1.0",
   "namespace": "https://quality-engine.dev/ontology#",
   "title": "Quality Engine Core T-Box Ontology",
   "description": "Clean-room W3C RDF/RDFS/OWL 2 RL schema for software architecture, security, financial atomicity, and semantic alignment.",
   "classes": [
     { "id": "qe:Module", "label": "Module", "comment": "Source file or logical module in the repository." },
+    { "id": "qe:Symbol", "label": "Symbol", "comment": "Named function, class, hook, component, or endpoint defined inside a module." },
     { "id": "qe:UIComponent", "label": "UI Component", "subClassOf": ["qe:Module"], "comment": "Presentation-layer UI component." },
     { "id": "qe:HeadlessHook", "label": "Headless Hook", "subClassOf": ["qe:Module"], "comment": "State or effect hook encapsulating reusable logic." },
     { "id": "qe:DomainService", "label": "Domain Service", "subClassOf": ["qe:Module"], "comment": "Business-logic or data-access service module." },
@@ -33,8 +34,8 @@
   "properties": [
     { "id": "qe:imports", "label": "imports", "domain": "qe:Module", "range": "qe:Module", "inverseOf": "qe:importedBy" },
     { "id": "qe:importedBy", "label": "importedBy", "domain": "qe:Module", "range": "qe:Module" },
-    { "id": "qe:calls", "label": "calls", "domain": "qe:Module", "range": "qe:Module" },
-    { "id": "qe:definesSymbol", "label": "definesSymbol", "domain": "qe:Module" },
+    { "id": "qe:calls", "label": "calls", "domain": "qe:Module", "range": "qe:Symbol" },
+    { "id": "qe:definesSymbol", "label": "definesSymbol", "domain": "qe:Module", "range": "qe:Symbol" },
     { "id": "qe:dependsOnPackage", "label": "dependsOnPackage", "domain": "qe:Package", "range": "qe:Package", "transitive": true },
     { "id": "qe:targetsCollection", "label": "targetsCollection", "domain": "qe:DatabaseWrite", "range": "qe:DataCollection", "inverseOf": "qe:targetedByWrite" },
     { "id": "qe:targetedByWrite", "label": "targetedByWrite", "domain": "qe:DataCollection", "range": "qe:DatabaseWrite" },
@@ -42,10 +43,10 @@
     { "id": "qe:performsWrite", "label": "performsWrite", "domain": "qe:Module", "range": "qe:DatabaseWrite" },
     { "id": "qe:guardsCollection", "label": "guardsCollection", "domain": "qe:SecurityRule", "range": "qe:DataCollection", "inverseOf": "qe:guardedByRule" },
     { "id": "qe:guardedByRule", "label": "guardedByRule", "domain": "qe:DataCollection", "range": "qe:SecurityRule" },
-    { "id": "qe:validatesInput", "label": "validatesInput", "domain": "qe:SchemaValidator", "range": "qe:Entrypoint" },
+    { "id": "qe:validatesInput", "label": "validatesInput" },
     { "id": "qe:testsModule", "label": "testsModule", "domain": "qe:TestSuite", "range": "qe:Module", "inverseOf": "qe:testedBy" },
     { "id": "qe:testedBy", "label": "testedBy", "domain": "qe:Module", "range": "qe:TestSuite" },
-    { "id": "qe:documents", "label": "documents", "domain": "qe:DomainConcept", "range": "qe:Module" },
+    { "id": "qe:documents", "label": "documents", "domain": "qe:DomainConcept" },
     { "id": "qe:alignsWithConcept", "label": "alignsWithConcept", "symmetric": true }
   ],
   "datatypeProperties": [
