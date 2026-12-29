@@ -2,6 +2,7 @@
 // Supports Python (.py), Shell (.sh), Java (.java), C/C++ (.c/.cpp/.h/.hpp), Go (.go), and Rust (.rs).
 import path from 'node:path';
 import { countLines } from '../../app-audit/scripts/ast/lib.mjs';
+import { extractSecuritySignals } from './security_signals.mjs';
 
 export const POLYGLOT_FILE = /\.(?:py|sh|java|c|cpp|h|hpp|go|rs)$/;
 export const POLYGLOT_TEST_FILE = /(^|\/)(?:tests?|__tests__|spec)\/|(^|\/)test_[^/]+\.py$|_test\.(?:py|go|rs)$|Test\.java$/i;
@@ -156,6 +157,7 @@ export function extractPolyglotSource(rel, text) {
     exports: symbols.map((s) => s.name),
     hasSchemaValidation: SCHEMA_RE.test(clean), hasAuthGuard: AUTH_RE.test(clean), hasTransaction: TX_RE.test(clean),
     realtimeListeners: 0, cleanupDisposers: 0, interactiveControls: 0, a11yLabels: 0,
+    ...extractSecuritySignals(rel, clean, isTest),
   };
   return { kind: 'source', polyglot: true, module, symbols, rawImports: extractPolyglotImports(rel, lines), calls: [], writes: isTest ? [] : scanPolyglotWrites(rel, lines) };
 }

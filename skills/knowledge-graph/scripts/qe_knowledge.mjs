@@ -16,8 +16,8 @@ const LENS_BRIEF_CHAR_CAP = 2400;
 const SAFE_GIT_REF_RE = /^[A-Za-z0-9][A-Za-z0-9._/~^@-]*$/;
 
 const LENS_SPECS = {
-  'security-rbac': { re: /auth|rbac|role|perm|rule|guard|token|hmac|secret|kyc|admin|security|session|uid|public/i, kinds: ['service', 'entrypoint', 'route', 'config'], shapes: ['SensitiveCollectionGuardShape', 'BoundaryValidationShape'], nodeTypes: ['security_rule', 'collection'] },
-  'financial-transactions': { re: /wallet|payment|transaction|payout|ledger|refund|billing|balance|escrow|money|price|amount|fee|transfer|credit|debit/i, kinds: ['service', 'entrypoint', 'shared'], shapes: ['FinancialAtomicityShape', 'SensitiveCollectionGuardShape'], nodeTypes: ['collection'] },
+  'security-rbac': { re: /auth|rbac|role|perm|rule|guard|token|hmac|secret|kyc|admin|security|session|uid|public|idor|otp|xss|sql|upload|prompt|llm|injection/i, kinds: ['service', 'entrypoint', 'route', 'config'], shapes: ['SensitiveCollectionGuardShape', 'BoundaryValidationShape', 'InjectionSafetyShape', 'UploadValidationShape', 'PromptInjectionGuardShape'], nodeTypes: ['security_rule', 'collection'] },
+  'financial-transactions': { re: /wallet|payment|transaction|payout|ledger|refund|billing|balance|escrow|money|price|amount|fee|transfer|credit|debit|promo|coupon|quantity|cart|checkout/i, kinds: ['service', 'entrypoint', 'shared'], shapes: ['FinancialAtomicityShape', 'SensitiveCollectionGuardShape'], nodeTypes: ['collection'] },
   'cloud-cost-perf': { re: /listener|snapshot|interval|query|cache|batch|cron|function|trigger|worker|perf|cost|index|storage|cloud/i, kinds: ['service', 'hook', 'entrypoint', 'script'], shapes: ['RealtimeCleanupShape', 'PackageCycleShape'], nodeTypes: ['module', 'package'] },
   'routes-navigation': { re: /route|nav|page|screen|layout|link|redirect|router|path|tab|menu|modal|deep/i, kinds: ['route', 'ui-component', 'entrypoint'], shapes: ['CleanArchitectureUIShape', 'BoundaryValidationShape'], nodeTypes: ['module', 'symbol'] },
   'seo-legal-compliance': { re: /seo|meta|sitemap|robots|privacy|terms|legal|consent|gdpr|compliance|policy|cookie|head|og:|manifest|license/i, kinds: ['route', 'ui-component', 'config'], shapes: ['BoundaryValidationShape'], nodeTypes: ['doc_concept', 'module'] },
@@ -234,7 +234,7 @@ function matchesText(item, re) {
 function matchesNodeForLens(node, lensName, spec) {
   if (spec.nodeTypes.includes(node.type) || spec.kinds.includes(node.kind)) return true;
   if (lensName === 'financial-transactions' && node.isFinancial) return true;
-  if (lensName === 'security-rbac' && (node.isSensitive || node.publicWrite || node.hasRule)) return true;
+  if (lensName === 'security-rbac' && (node.isSensitive || node.publicWrite || node.hasRule || node.hasUnsanitizedXssSink || node.hasUnsafeSqlConcat || node.isFileUploadHandler || node.isAiPromptModule)) return true;
   if ((lensName === 'cloud-cost-perf' || lensName === 'ux-a11y-offline') && (node.realtimeListeners || 0) > (node.cleanupDisposers || 0)) return true;
   if (lensName === 'architecture-shared-hygiene' && node.inCycle) return true;
   return matchesText(node, spec.re);

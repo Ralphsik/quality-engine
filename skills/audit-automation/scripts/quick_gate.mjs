@@ -12,7 +12,10 @@ import { ensureKnowledgeBase } from '../../knowledge-graph/scripts/qe_knowledge.
 
 const SKIP_DIRS = new Set(['.git', 'node_modules', 'dist', 'build', 'coverage']);
 const BINARY_EXT_RE = /\.(png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|pdf|mp3|mp4|wav|zip|gz|tgz|jar|apk|aab|so|dylib|bin|sqlite|lock)$/i;
-const SECRET_RE = new RegExp(`(?:${'AI'}za[0-9A-Za-z_-]{35}|${'sk'}-[A-Za-z0-9]{24,}|${'ghp'}_[A-Za-z0-9]{30,}|-----BEGIN (?:RSA |EC )?PRIVATE KEY-----)`);
+const SECRET_RE = new RegExp(`(?:${'AI'}za[0-9A-Za-z_-]{35}|${'sk'}_(?:live|test)_[A-Za-z0-9]{16,}|${'sk'}-[A-Za-z0-9]{24,}|${'ghp'}_[A-Za-z0-9]{30,}|${'xox'}[baprs]-[A-Za-z0-9-]{16,}|-----BEGIN (?:RSA |EC )?PRIVATE KEY-----)`);
+const CLIENT_ENV_PREFIXES = ['VI' + 'TE', 'NEXT_' + 'PUBLIC', 'REACT_' + 'APP', 'EXPO_' + 'PUBLIC', 'NUXT_' + 'PUBLIC'].join('|');
+const CLIENT_ENV_SECRETS = ['SEC' + 'RET', 'SERVICE_' + 'KEY', 'SERVICE_' + 'ROLE', 'PRIVATE_' + 'KEY', 'DB_' + 'PASSWORD', 'DATABASE_' + 'URL', 'ADMIN_' + 'KEY', 'MASTER_' + 'KEY'].join('|');
+const CLIENT_ENV_SECRET_RE = new RegExp(`\\b(?:${CLIENT_ENV_PREFIXES})_[A-Z0-9_]*(?:${CLIENT_ENV_SECRETS})[A-Z0-9_]*\\b`);
 const EMPTY_CATCH_RE = /\bcatch\s*(?:\([^)]*\))?\s*\{\s*\}/;
 const CODE_HYGIENE_RE = /\.(js|jsx|ts|tsx|mjs|cjs|py|go|rs|java)$/;
 
@@ -106,7 +109,10 @@ function runBinaryAndSecretCheck(root, files) {
       if (st.size > 2 * 1024 * 1024 || BINARY_EXT_RE.test(rel)) continue;
       if (/(^|\/)(__tests__|tests|fixtures)\//.test(rel) || /\.(test|spec)\.[cm]?[jt]sx?$/.test(rel)) continue;
       const txt = fs.readFileSync(abs, 'utf8');
-      if (!txt.includes('\0') && SECRET_RE.test(txt)) secretHits.push(rel);
+      if (!txt.includes('\0')) {
+        const isDoc = /\.(?:md|txt|rst)$/i.test(rel);
+        if (SECRET_RE.test(txt) || (!isDoc && CLIENT_ENV_SECRET_RE.test(txt))) secretHits.push(rel);
+      }
     } catch (err) {
       void err;
     }

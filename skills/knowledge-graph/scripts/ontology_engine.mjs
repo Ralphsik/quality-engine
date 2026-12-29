@@ -298,6 +298,19 @@ function mapModuleNode(ds, n, iri, ctx) {
     ds.addQuad(iri, 'rdf:type', 'qe:CriticalModule', g);
     ds.addQuad(iri, 'qe:hasTestCoverage', ctx.testedMods.has(n.id) ? 'true' : 'false', g);
   }
+  if (n.hasUnsanitizedXssSink || n.hasUnsafeSqlConcat) {
+    ds.addQuad(iri, 'rdf:type', 'qe:InjectionSinkModule', g);
+    ds.addQuad(iri, 'qe:hasUnsanitizedXssSink', n.hasUnsanitizedXssSink ? 'true' : 'false', g);
+    ds.addQuad(iri, 'qe:hasUnsafeSqlConcat', n.hasUnsafeSqlConcat ? 'true' : 'false', g);
+  }
+  if (n.isFileUploadHandler) {
+    ds.addQuad(iri, 'rdf:type', 'qe:FileUploadHandler', g);
+    ds.addQuad(iri, 'qe:hasUploadValidation', n.hasUploadValidation ? 'true' : 'false', g);
+  }
+  if (n.isAiPromptModule) {
+    ds.addQuad(iri, 'rdf:type', 'qe:AiPromptModule', g);
+    ds.addQuad(iri, 'qe:hasPromptBoundaryGuard', n.hasPromptBoundaryGuard ? 'true' : 'false', g);
+  }
 }
 
 function mapOtherNode(ds, n, iri, ctx) {

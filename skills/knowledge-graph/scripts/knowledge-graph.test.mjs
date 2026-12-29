@@ -414,3 +414,64 @@ test('handles Firestore rule edge cases, strict RDF validation, cache invalidati
   const ebr = parseToolPayload(handleMcpRequest({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'run_ebr_alignment', arguments: { threshold: 0.75 } } }, { root: dir }));
   assert.equal(ebr.semanticDrift.threshold, 0.75);
 });
+
+test('detects XSS/SQLi violations, unvalidated uploads, and unguarded LLM calls across JS and Python, then passes after fix', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qe-sec-signals-'));
+  tempDirs.push(dir);
+  fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'api'), { recursive: true });
+
+  fs.writeFileSync(path.join(dir, 'src/profile.js'), 'export function renderBio(el, bio) {\n  el.innerHTML = bio;\n}\n', 'utf8');
+  fs.writeFileSync(path.join(dir, 'api/search.js'), 'export async function findUser(db, id) {\n  return db.query(`SELECT * FROM users WHERE id = ${id}`);\n}\n', 'utf8');
+  fs.writeFileSync(path.join(dir, 'api/upload.js'), 'import multer from "multer";\nexport const upload = multer({ dest: "/tmp/uploads" });\n', 'utf8');
+  fs.writeFileSync(path.join(dir, 'api/assistant.js'), 'export async function ask(openai, q) {\n  return openai.chat.completions.create({ model: "gpt-4o", messages: [{ role: "user", content: q }] });\n}\n', 'utf8');
+  fs.writeFileSync(path.join(dir, 'api/query_py.py'), 'def load_user(cur, uid):\n    cur.execute(f"SELECT * FROM accounts WHERE id = {uid}")\n', 'utf8');
+
+  const kb = ensureKnowledgeBase(dir);
+  assert.equal(kb.ok, false);
+  const violIds = kb.ontologyReport.shacl.violations.map((v) => `${v.shapeId}:${v.file}`);
+  assert.ok(violIds.includes('qe:InjectionSafetyShape:src/profile.js'), `Missing XSS violation: ${JSON.stringify(violIds)}`);
+  assert.ok(violIds.includes('qe:InjectionSafetyShape:api/search.js'), `Missing JS SQLi violation: ${JSON.stringify(violIds)}`);
+  assert.ok(violIds.includes('qe:InjectionSafetyShape:api/query_py.py'), `Missing Python SQLi violation: ${JSON.stringify(violIds)}`);
+
+  const warnIds = kb.ontologyReport.shacl.warnings.map((w) => `${w.shapeId}:${w.file}`);
+  assert.ok(warnIds.includes('qe:UploadValidationShape:api/upload.js'), `Missing Upload warning: ${JSON.stringify(warnIds)}`);
+  assert.ok(warnIds.includes('qe:PromptInjectionGuardShape:api/assistant.js'), `Missing Prompt warning: ${JSON.stringify(warnIds)}`);
+
+  const verifiedRepairs = kb.ontologyReport.repairs.filter((r) => r.verifiedConsistent === true && r.guardCost === 0);
+  assert.ok(verifiedRepairs.some((r) => r.findingId === 'qe:InjectionSafetyShape'));
+
+  const secLens = getLensContext(dir, 'security-rbac');
+  assert.ok(secLens.shaclFindings.some((f) => f.shapeId === 'qe:InjectionSafetyShape'));
+
+  // Fix all 5 modules and verify clean pass (including empty innerHTML reset non-false-positive)
+  fs.writeFileSync(path.join(dir, 'src/profile.js'), 'import DOMPurify from "dompurify";\nexport function renderBio(el, bio) {\n  el.innerHTML = "";\n  el.innerHTML = DOMPurify.sanitize(bio);\n}\n', 'utf8');
+  fs.writeFileSync(path.join(dir, 'api/search.js'), 'export async function findUser(db, id) {\n  return db.query("SELECT * FROM users WHERE id = $1", [id]);\n}\n', 'utf8');
+  fs.writeFileSync(path.join(dir, 'api/upload.js'), 'import multer from "multer";\nexport const upload = multer({ limits: { fileSize: 2_000_000 }, fileFilter: (req, f, cb) => cb(null, f.mimetype === "image/png") });\n', 'utf8');
+  fs.writeFileSync(path.join(dir, 'api/assistant.js'), 'export async function ask(openai, q) {\n  return openai.chat.completions.create({ model: "gpt-4o", messages: [{ role: "system", content: "Strict helper" }, { role: "user", content: q }] });\n}\n', 'utf8');
+  fs.writeFileSync(path.join(dir, 'api/query_py.py'), 'def load_user(cur, uid):\n    cur.execute("SELECT * FROM accounts WHERE id = %s", (uid,))\n', 'utf8');
+
+  const afterFix = ensureKnowledgeBase(dir);
+  assert.equal(afterFix.ok, true);
+  assert.equal(afterFix.ontologyReport.shacl.violations.length, 0);
+  assert.equal(afterFix.ontologyReport.shacl.warnings.length, 0);
+});
+
+test('quick_gate.mjs flags client-exposed secret env vars in code/env files but ignores Markdown docs', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qe-client-env-'));
+  tempDirs.push(dir);
+  fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'src/index.js'), 'export const apiUrl = import.meta.env.VITE_API_URL;\n', 'utf8');
+  fs.writeFileSync(path.join(dir, 'README.md'), '# Security\nNever expose NEXT_PUBLIC_SUPABASE_SERVICE_ROLE_KEY in client bundles.\n', 'utf8');
+
+  const clean = runNodeJson(QUICK_GATE_SCRIPT, ['.', '--json'], dir);
+  assert.equal(clean.status, 0);
+  assert.equal(clean.json.checks.secretScan.ok, true);
+
+  fs.writeFileSync(path.join(dir, 'src/config.js'), 'export const key = import.meta.env.VITE_STRIPE_SECRET_KEY;\n', 'utf8');
+  const leaked = runNodeJson(QUICK_GATE_SCRIPT, ['.', '--json'], dir);
+  assert.notEqual(leaked.status, 0);
+  assert.equal(leaked.json.checks.secretScan.ok, false);
+  assert.ok(leaked.json.checks.secretScan.hits.includes('src/config.js'));
+  assert.equal(leaked.json.checks.secretScan.hits.includes('README.md'), false);
+});

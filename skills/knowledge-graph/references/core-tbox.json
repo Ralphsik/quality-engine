@@ -29,7 +29,10 @@
     { "id": "qe:CriticalModule", "label": "Critical Module", "subClassOf": ["qe:Module"], "comment": "High fan-in architectural hub requiring test coverage." },
     { "id": "qe:TestSuite", "label": "Test Suite", "subClassOf": ["qe:Module"], "comment": "Automated unit or integration test module." },
     { "id": "qe:DomainConcept", "label": "Domain Concept", "comment": "Documented architectural or business concept extracted from Markdown docs." },
-    { "id": "qe:Package", "label": "Package", "comment": "Logical package or top-level module directory." }
+    { "id": "qe:Package", "label": "Package", "comment": "Logical package or top-level module directory." },
+    { "id": "qe:InjectionSinkModule", "label": "Injection Sink Module", "subClassOf": ["qe:Module"], "comment": "Module containing an unsanitized XSS/HTML or SQL string-concatenation sink." },
+    { "id": "qe:FileUploadHandler", "label": "File Upload Handler", "subClassOf": ["qe:Module"], "comment": "Module receiving uploaded files requiring MIME, size, and filename validation." },
+    { "id": "qe:AiPromptModule", "label": "AI Prompt Module", "subClassOf": ["qe:Module"], "comment": "Module invoking an LLM/AI model endpoint requiring prompt boundary and output guards." }
   ],
   "properties": [
     { "id": "qe:imports", "label": "imports", "domain": "qe:Module", "range": "qe:Module", "inverseOf": "qe:importedBy" },
@@ -64,7 +67,11 @@
     "qe:inServerCode",
     "qe:allowPublicWrite",
     "qe:allowPublicRead",
-    "qe:expression"
+    "qe:expression",
+    "qe:hasUnsanitizedXssSink",
+    "qe:hasUnsafeSqlConcat",
+    "qe:hasUploadValidation",
+    "qe:hasPromptBoundaryGuard"
   ],
   "disjointWith": [
     ["qe:SensitiveCollection", "qe:PublicWritableCollection"],

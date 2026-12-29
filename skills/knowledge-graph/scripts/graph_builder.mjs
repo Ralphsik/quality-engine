@@ -7,6 +7,7 @@ import { gitFiles, readText, countLines, SOURCE_FILE, EXCLUDED_DIR, TEST_FILE } 
 import { analyzeImports, stronglyConnected } from '../../app-audit/scripts/ast/import-graph.mjs';
 import { findClientWrites } from '../../app-audit/scripts/ast/data-writes.mjs';
 import { POLYGLOT_FILE, POLYGLOT_TEST_FILE, extractPolyglotSource, resolvePolyglotImport } from './lang_extractors.mjs';
+import { extractSecuritySignals } from './security_signals.mjs';
 
 const CODE_EXT = /\.(?:[cm]?[jt]sx?|py|sh|go|rs|java|kt|swift|dart|c|cpp|h|hpp|vue|svelte)$/;
 const TRACKED_EXT = (f) => CODE_EXT.test(f) || /\.(?:rules|sql|md)$/i.test(f) || /(?:^|\/)(?:package|\.quality-engine)\.json$/.test(f);
@@ -140,6 +141,7 @@ function extractSource(rel, text) {
     cleanupDisposers: (clean.match(/\b(?:unsubscribe|removeEventListener|clearInterval)\b/g) || []).length + fx,
     interactiveControls: (text.match(/<(?:button|input|select|textarea|TouchableOpacity|Pressable|TextInput)\b|\bon(?:Click|Press)=/g) || []).length,
     a11yLabels: (text.match(/\b(?:aria-label|aria-labelledby|accessibilityLabel|accessibilityRole|htmlFor|role)=|<label\b/g) || []).length,
+    ...extractSecuritySignals(rel, clean, TEST_FILE.test(rel)),
   };
   const writes = TEST_FILE.test(rel) ? [] : scanWrites(rel, lines);
   return { kind: 'source', module, symbols: extractSymbols(rel, clean.split('\n')), rawImports, calls: extractCalls(lines), writes };
