@@ -45,10 +45,14 @@ function print(groups, all) {
 }
 
 if (isMain(import.meta.url)) {
-  const options = parseArgs(process.argv.slice(2), {
-    root: { type: 'string', default: '.' },
-    exclude: { type: 'string', default: DEFAULT_EXCLUDE },
-    all: { type: 'boolean', default: false },
-  });
-  print(findDuplicates(resolveRoot(options.root), { exclude: options.exclude, all: options.all }), options.all);
+  try {
+    const options = parseArgs(process.argv.slice(2), {
+      root: { type: 'string', default: '.' },
+      exclude: { type: 'string', default: DEFAULT_EXCLUDE },
+      all: { type: 'boolean', default: false },
+    });
+    print(findDuplicates(resolveRoot(options.root), { exclude: options.exclude, all: options.all }), options.all);
+  } catch (err) {
+    fail(err.message);
+  }
 }

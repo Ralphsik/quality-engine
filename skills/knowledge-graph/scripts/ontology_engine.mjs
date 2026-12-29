@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { RdfDataset, NAMED_GRAPHS, isLiteralTerm } from './rdf_store.mjs';
+import { RdfDataset, NAMED_GRAPHS, isLiteralTerm, assertValidAxiomTerms } from './rdf_store.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TBOX_PATH = path.resolve(HERE, '../references/core-tbox.json');
@@ -27,7 +27,16 @@ function loadCustomAxioms(ontoDir) {
   if (!fs.existsSync(filePath)) return [];
   try {
     const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((ax) => {
+      try {
+        assertValidAxiomTerms(ax || {});
+        return true;
+      } catch (err) {
+        console.warn(`[ontology_engine] skipping invalid custom axiom: ${err.message}`);
+        return false;
+      }
+    });
   } catch (err) {
     console.warn(`[ontology_engine] failed reading custom-axioms.json: ${err.message}`);
     return [];
@@ -39,9 +48,10 @@ export function modifyOntologyAxiom(ontoDir, { op = 'add', subject, predicate, o
   if (!subject || !predicate || object === undefined || object === null || object === '') {
     throw new Error('Axiom requires non-empty subject, predicate, and object');
   }
+  const objStr = String(object);
+  assertValidAxiomTerms({ subject, predicate, object: objStr });
   fs.mkdirSync(ontoDir, { recursive: true });
   const filePath = path.join(ontoDir, 'custom-axioms.json');
-  const objStr = String(object);
   const key = (a) => `${a.subject}\0${a.predicate}\0${a.object}`;
   const targetKey = key({ subject, predicate, object: objStr });
   const next = loadCustomAxioms(ontoDir).filter((a) => key(a) !== targetKey);
@@ -287,6 +297,19 @@ function mapModuleNode(ds, n, iri, ctx) {
   if ((ctx.hubSet.has(n.id) || ctx.hubSet.has(n.file)) && !['test', 'config', 'script'].includes(n.kind)) {
     ds.addQuad(iri, 'rdf:type', 'qe:CriticalModule', g);
     ds.addQuad(iri, 'qe:hasTestCoverage', ctx.testedMods.has(n.id) ? 'true' : 'false', g);
+  }
+  if (n.hasUnsanitizedXssSink || n.hasUnsafeSqlConcat) {
+    ds.addQuad(iri, 'rdf:type', 'qe:InjectionSinkModule', g);
+    ds.addQuad(iri, 'qe:hasUnsanitizedXssSink', n.hasUnsanitizedXssSink ? 'true' : 'false', g);
+    ds.addQuad(iri, 'qe:hasUnsafeSqlConcat', n.hasUnsafeSqlConcat ? 'true' : 'false', g);
+  }
+  if (n.isFileUploadHandler) {
+    ds.addQuad(iri, 'rdf:type', 'qe:FileUploadHandler', g);
+    ds.addQuad(iri, 'qe:hasUploadValidation', n.hasUploadValidation ? 'true' : 'false', g);
+  }
+  if (n.isAiPromptModule) {
+    ds.addQuad(iri, 'rdf:type', 'qe:AiPromptModule', g);
+    ds.addQuad(iri, 'qe:hasPromptBoundaryGuard', n.hasPromptBoundaryGuard ? 'true' : 'false', g);
   }
 }
 

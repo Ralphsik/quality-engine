@@ -6,8 +6,10 @@ import path from 'node:path';
 import { gitFiles, readText, countLines, SOURCE_FILE, EXCLUDED_DIR, TEST_FILE } from '../../app-audit/scripts/ast/lib.mjs';
 import { analyzeImports, stronglyConnected } from '../../app-audit/scripts/ast/import-graph.mjs';
 import { findClientWrites } from '../../app-audit/scripts/ast/data-writes.mjs';
+import { POLYGLOT_FILE, POLYGLOT_TEST_FILE, extractPolyglotSource, resolvePolyglotImport } from './lang_extractors.mjs';
+import { extractSecuritySignals } from './security_signals.mjs';
 
-const CODE_EXT = /\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|swift|dart|vue|svelte)$/;
+const CODE_EXT = /\.(?:[cm]?[jt]sx?|py|sh|go|rs|java|kt|swift|dart|c|cpp|h|hpp|vue|svelte)$/;
 const TRACKED_EXT = (f) => CODE_EXT.test(f) || /\.(?:rules|sql|md)$/i.test(f) || /(?:^|\/)(?:package|\.quality-engine)\.json$/.test(f);
 const SKIP_DIRS = new Set(['.git', 'node_modules', 'dist', 'build', 'coverage']);
 const SERVER_RE = /(^|\/)(functions|server|api|scripts)\//;
@@ -28,6 +30,7 @@ const sha256 = (d) => crypto.createHash('sha256').update(d).digest('hex');
 const stripComments = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 const isGit = (r) => fs.existsSync(path.join(r, '.git'));
 const isRules = (f) => /(^|\/)(?:firestore|storage)\.rules$/.test(f);
+const isTestPath = (f) => TEST_FILE.test(f) || POLYGLOT_TEST_FILE.test(f);
 const byFreq = (m) => [...m.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
 function walkFiles(root, ignore, dir = '', out = []) {
   for (const ent of fs.readdirSync(path.join(root, dir), { withFileTypes: true })) {
@@ -40,12 +43,17 @@ function walkFiles(root, ignore, dir = '', out = []) {
 }
 function listFiles(root, knowledgeDirRel) {
   const ignore = posix(knowledgeDirRel).replace(/\/$/, '');
-  const raw = isGit(root) ? gitFiles(root, { untracked: true }) : walkFiles(root, ignore);
+  let raw = null;
+  try {
+    raw = gitFiles(root, { untracked: true });
+  } catch (err) {
+    void err;
+    raw = walkFiles(root, ignore);
+  }
   const skip = (f) => f === ignore || f.startsWith(`${ignore}/`) || /(^|\/)(\.git|node_modules|dist|build|coverage)\//.test(f);
   return [...new Set(raw.map(posix))].filter((f) => f && !skip(f) && TRACKED_EXT(f)).sort();
 }
 function readHeadSha(root) {
-  if (!isGit(root)) return null;
   try { return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || null; }
   catch (err) { void err; return null; }
 }
@@ -111,6 +119,7 @@ function isInsideTx(lines, idx) {
   return false;
 }
 function scanWrites(rel, lines) {
+  if (TEST_FILE.test(rel)) return [];
   const writes = []; const inServerCode = SERVER_RE.test(rel);
   lines.forEach((txt, i) => {
     if (!WRITE_RE.test(txt) || /^\s*(\/\/|\*|import\b)/.test(txt)) return;
@@ -132,34 +141,39 @@ function extractSource(rel, text) {
     cleanupDisposers: (clean.match(/\b(?:unsubscribe|removeEventListener|clearInterval)\b/g) || []).length + fx,
     interactiveControls: (text.match(/<(?:button|input|select|textarea|TouchableOpacity|Pressable|TextInput)\b|\bon(?:Click|Press)=/g) || []).length,
     a11yLabels: (text.match(/\b(?:aria-label|aria-labelledby|accessibilityLabel|accessibilityRole|htmlFor|role)=|<label\b/g) || []).length,
+    ...extractSecuritySignals(rel, clean, TEST_FILE.test(rel)),
   };
-  return { kind: 'source', module, symbols: extractSymbols(rel, clean.split('\n')), rawImports, calls: extractCalls(lines), writes: scanWrites(rel, lines) };
+  const writes = TEST_FILE.test(rel) ? [] : scanWrites(rel, lines);
+  return { kind: 'source', module, symbols: extractSymbols(rel, clean.split('\n')), rawImports, calls: extractCalls(lines), writes };
 }
 function isPublicRule(body, verbsRe) {
   for (const m of body.matchAll(/\ballow\s+([^:]+):\s*if\s+([^;}]+)/g)) {
     if (!verbsRe.test(m[1])) continue;
-    const expr = m[2].trim();
-    const open = (/(?:^|\|\|)\s*true\s*(?:\|\||$)/.test(expr) && !/&&\s*request\.auth\b/.test(expr)) || (/\btrue\b/.test(expr) && !/request\.auth\b/.test(expr));
-    if (open) return { pub: true, expr };
+    let expr = m[2].trim();
+    while (expr.startsWith('(') && expr.endsWith(')')) expr = expr.slice(1, -1).trim();
+    const branches = expr.split('||').map((b) => b.trim().replace(/^\(+|\)+$/g, '').trim());
+    if (branches.some((b) => b === 'true')) return { pub: true, expr: m[2].trim() };
   }
   return { pub: false, expr: '' };
 }
 function extractRules(rel, text) {
   const rules = []; const stack = [];
   text.split('\n').forEach((line, i) => {
-    const clean = line.replace(/\/\/.*$/, ''); const mm = clean.match(/\bmatch\s+(\/[^\s{]+)/);
+    const clean = line.replace(/\/\/.*$/, ''); const mm = clean.match(/\bmatch\s+(\/(?:[^\s{]|\{[^}]*\})+)/);
     if (mm) {
       const segs = mm[1].split('/').filter((s) => s && !/^\{.*\}$/.test(s) && !/^(?:databases|documents|b|o)$/.test(s));
-      stack.push({ col: segs.pop() || '', line: i + 1, depth: 0, body: [], open: false });
+      const col = segs.pop() || (/\{[^}]*=\*\*\}/.test(mm[1]) ? '*' : '');
+      stack.push({ col, line: i + 1, depth: 0, body: [], open: false });
     }
     if (!stack.length) return;
     const top = stack[stack.length - 1];
-    if (!top.open && clean.includes('{')) top.open = true;
-    top.body.push(clean); top.depth += (clean.match(/\{/g) || []).length - (clean.match(/\}/g) || []).length;
+    const braceText = mm ? clean.slice(mm.index + mm[0].length) : clean;
+    if (!top.open && braceText.includes('{')) top.open = true;
+    top.body.push(braceText); top.depth += (braceText.match(/\{/g) || []).length - (braceText.match(/\}/g) || []).length;
     while (stack.length && stack[stack.length - 1].open && stack[stack.length - 1].depth <= 0) {
       const blk = stack.pop(); if (!blk.col) continue;
       const body = blk.body.join(' ');
-      const wr = isPublicRule(body, /\b(?:write|create|update)\b/); const rd = isPublicRule(body, /\b(?:read|get|list)\b/);
+      const wr = isPublicRule(body, /\b(?:write|create|update|delete)\b/); const rd = isPublicRule(body, /\b(?:read|get|list)\b/);
       const allows = (body.match(/\ballow\s+[^;}]+/g) || []).join('; ').trim().slice(0, 180);
       rules.push({ id: `rule:${rel}#${blk.col}`, type: 'security_rule', label: `${blk.col} rule`, file: rel, line: blk.line, collection: blk.col, allowPublicWrite: wr.pub, allowPublicRead: rd.pub, expression: allows || wr.expr || rd.expr });
     }
@@ -190,7 +204,10 @@ function extractFile(root, rel) {
     text.split('\n').forEach((l, i) => { const m = l.match(/\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:\w+\.)?["`]?(\w+)["`]?/i); if (m) tables.push({ name: m[1], line: i + 1 }); });
     return { kind: 'sql', tables };
   }
-  return SOURCE_FILE.test(rel) && !EXCLUDED_DIR.test(rel) && !rel.endsWith('.d.ts') ? extractSource(rel, text) : { kind: 'other' };
+  if (EXCLUDED_DIR.test(rel) || rel.endsWith('.d.ts')) return { kind: 'other' };
+  if (SOURCE_FILE.test(rel)) return extractSource(rel, text);
+  if (POLYGLOT_FILE.test(rel)) return extractPolyglotSource(rel, text);
+  return { kind: 'other' };
 }
 function loadAliases(root) {
   const pkg = readJsonSafe(path.join(root, 'package.json')) || {};
@@ -221,19 +238,21 @@ function makeCollections(extracts, profile) {
     }
     return cols.get(name);
   };
-  for (const ex of Object.values(extracts)) {
+  for (const [rel, ex] of Object.entries(extracts)) {
     if (ex.kind === 'rules') for (const r of ex.rules) { const c = ensure(r.collection); c.hasRule = true; c.ruleFile = r.file; c.ruleLine = r.line; if (r.allowPublicWrite) c.publicWrite = true; }
     else if (ex.kind === 'sql') for (const t of ex.tables) ensure(t.name);
-    else if (ex.kind === 'source') for (const w of ex.writes) ensure(w.collection);
+    else if (ex.kind === 'source' && ex.module?.kind !== 'test' && !isTestPath(rel)) for (const w of ex.writes || []) ensure(w.collection);
   }
   return cols;
 }
 function addSourceEdges(rel, ex, ctx) {
   const { fileSet, aliases, symByName, edges, addEdge, importedMap, allWrites } = ctx; const imported = new Set();
+  const isTest = ex.module?.kind === 'test' || isTestPath(rel);
   for (const imp of ex.rawImports) {
-    const tgt = resolveImport(imp.spec, rel, fileSet, aliases); if (!tgt || tgt === rel) continue;
+    const tgt = ex.polyglot ? resolvePolyglotImport(imp.spec, rel, fileSet) : resolveImport(imp.spec, rel, fileSet, aliases);
+    if (!tgt || tgt === rel) continue;
     imported.add(tgt); addEdge({ from: `mod:${rel}`, to: `mod:${tgt}`, type: 'IMPORTS', confidence: 1, confidenceTag: 'EXTRACTED', file: rel, line: imp.line });
-    if (ex.module.kind === 'test' && !TEST_FILE.test(tgt)) addEdge({ from: `mod:${rel}`, to: `mod:${tgt}`, type: 'TESTS_MODULE', confidence: 0.95, confidenceTag: 'EXTRACTED', file: rel, line: imp.line });
+    if (isTest && !isTestPath(tgt)) addEdge({ from: `mod:${rel}`, to: `mod:${tgt}`, type: 'TESTS_MODULE', confidence: 0.95, confidenceTag: 'EXTRACTED', file: rel, line: imp.line });
   }
   importedMap.set(rel, imported);
   for (const s of ex.symbols) {
@@ -246,17 +265,24 @@ function addSourceEdges(rel, ex, ctx) {
     const same = ms.find((s) => s.file === rel);
     edges.push({ from: `mod:${rel}`, to: (same || ms[0]).id, type: 'CALLS', confidence: same ? 0.9 : (ms.length === 1 ? 0.75 : 0.4), confidenceTag: same ? 'EXTRACTED' : (ms.length === 1 ? 'INFERRED' : 'AMBIGUOUS'), file: rel, line: c.line });
   }
-  for (const w of allWrites?.get(rel) || ex.writes) addEdge({ from: `mod:${rel}`, to: `col:${w.collection}`, type: 'WRITES_COLLECTION', confidence: 0.95, confidenceTag: 'EXTRACTED', file: rel, line: w.line, atomic: w.atomic, inServerCode: w.inServerCode, code: w.code });
+  if (isTest) return;
+  const writes = (!ex.polyglot && allWrites) ? (allWrites.get(rel) || []) : (ex.writes || []);
+  for (const w of writes) addEdge({ from: `mod:${rel}`, to: `col:${w.collection}`, type: 'WRITES_COLLECTION', confidence: 0.95, confidenceTag: 'EXTRACTED', file: rel, line: w.line, atomic: w.atomic, inServerCode: w.inServerCode, code: w.code });
 }
 function collectWriteMap(root, extracts) {
   if (!isGit(root)) return null;
-  const map = new Map();
-  for (const w of findClientWrites(root, { includeServer: true })) {
-    if (!w.collection || w.collection.startsWith('(')) continue;
-    const entry = extracts[w.file]?.writes?.find((x) => x.line === w.line && x.collection === w.collection) || { collection: w.collection, line: w.line, atomic: /\b(?:transaction|tx)\.(?:set|update|delete)\s*\(/.test(w.code), inServerCode: SERVER_RE.test(w.file), code: w.code.slice(0, 120) };
-    map.set(w.file, [...(map.get(w.file) || []), entry]);
+  try {
+    const map = new Map();
+    for (const w of findClientWrites(root, { includeServer: true })) {
+      if (!w.collection || w.collection.startsWith('(') || isTestPath(w.file)) continue;
+      const entry = extracts[w.file]?.writes?.find((x) => x.line === w.line && x.collection === w.collection) || { collection: w.collection, line: w.line, atomic: /\b(?:transaction|tx)\.(?:set|update|delete)\s*\(/.test(w.code), inServerCode: SERVER_RE.test(w.file), code: w.code.slice(0, 120) };
+      map.set(w.file, [...(map.get(w.file) || []), entry]);
+    }
+    return map;
+  } catch (err) {
+    void err;
+    return null;
   }
-  return map;
 }
 function detectCommunities(nodes, edges) {
   const pIds = new Set(nodes.filter((n) => n.type !== 'symbol').map((n) => n.id));
@@ -307,9 +333,12 @@ function assembleGraph(root, fingerprint, extracts, profile) {
     for (const c of cols.keys()) if (lk < 3 && n.keywords.includes(c.toLowerCase())) { addEdge({ from: n.id, to: `col:${c}`, type: 'DOCUMENTS', confidence: 0.65, confidenceTag: 'INFERRED', file: n.file, line: n.line }); lk += 1; }
     for (const f of modFiles) if (lk < 3 && n.keywords.includes(path.posix.basename(f).replace(/\.[^.]+$/, '').toLowerCase())) { addEdge({ from: n.id, to: `mod:${f}`, type: 'DOCUMENTS', confidence: 0.6, confidenceTag: 'INFERRED', file: n.file, line: n.line }); lk += 1; }
   }
-  const imp = isGit(root) ? analyzeImports(root) : null;
+  let imp = null;
+  if (isGit(root)) {
+    try { imp = analyzeImports(root); } catch (err) { void err; imp = null; }
+  }
   const packageCycles = imp?.packageCycles || [];
-  const fileCycles = imp?.fileCycles || stronglyConnected(modFiles.filter((f) => !TEST_FILE.test(f)), (f) => [...(importedMap.get(f) || [])].filter((t) => !TEST_FILE.test(t)));
+  const fileCycles = imp?.fileCycles || stronglyConnected(modFiles.filter((f) => !isTestPath(f)), (f) => [...(importedMap.get(f) || [])].filter((t) => !isTestPath(t)));
   const pkgSet = new Set();
   for (const pe of imp?.packageEdges || []) { pkgSet.add(pe.from); pkgSet.add(pe.to); addEdge({ from: `pkg:${pe.from}`, to: `pkg:${pe.to}`, type: 'PACKAGE_DEPENDS_ON', confidence: 1, confidenceTag: 'EXTRACTED', file: '', line: 0, total: pe.total, alias: pe.alias }); }
   for (const name of [...pkgSet].sort()) nodes.push({ id: `pkg:${name}`, type: 'package', label: name, inCycle: packageCycles.some((c) => c.includes(name)) });
@@ -317,7 +346,7 @@ function assembleGraph(root, fingerprint, extracts, profile) {
   for (const e of edges) conf[e.confidenceTag] = (conf[e.confidenceTag] || 0) + 1;
   const cnt = (t) => nodes.filter((n) => n.type === t).length;
   const stats = { nodeCount: nodes.length, edgeCount: edges.length, communityCount: communities.length, moduleCount: modFiles.length, symbolCount: cnt('symbol'), collectionCount: cols.size, ruleCount: cnt('security_rule'), docCount: cnt('doc_concept'), packageCount: pkgSet.size, cycleCount: fileCycles.length + packageCycles.length, deadFileCount: (imp?.dead || []).length, unresolvedCount: (imp?.unresolved || []).length, confidenceCounts: conf };
-  return { schemaVersion: '2.0.0', root, fingerprint, fileExtracts: extracts, nodes, edges, communities, hubs: imp?.hubs || [], packageCycles, fileCycles, deadFiles: imp?.dead || [], cascadeDeadFiles: imp?.cascade || [], unresolvedImports: imp?.unresolved || [], hasRulesFile: Object.keys(extracts).some(isRules), stats };
+  return { schemaVersion: '2.1.0', root, fingerprint, fileExtracts: extracts, nodes, edges, communities, hubs: imp?.hubs || [], packageCycles, fileCycles, deadFiles: imp?.dead || [], cascadeDeadFiles: imp?.cascade || [], unresolvedImports: imp?.unresolved || [], hasRulesFile: Object.keys(extracts).some(isRules), stats };
 }
 function renderReport(g) {
   const s = g.stats; const pub = g.nodes.filter((n) => n.type === 'security_rule' && n.allowPublicWrite);
@@ -335,8 +364,12 @@ const draw=()=>{svg.textContent='';const q=$('q').value.toLowerCase(),cf=$('c').
 $('q').oninput=$('c').onchange=draw;$('mAll').onclick=()=>{mode='all';draw();};$('mAbox').onclick=()=>{mode='abox';draw();};$('mTbox').onclick=()=>{mode='tbox';draw();};draw();</script></body></html>\n`;
 }
 export function buildOrUpdateGraph(root, { knowledgeDir = path.join(root, 'graphify-out'), force = false, profile = {} } = {}) {
-  const absRoot = path.resolve(root); const absKnow = path.resolve(knowledgeDir);
-  const knowRel = absKnow.startsWith(`${absRoot}${path.sep}`) ? posix(path.relative(absRoot, absKnow)) : 'graphify-out';
+  const absRoot = path.resolve(root); const absKnow = path.resolve(absRoot, knowledgeDir);
+  const relKnow = path.relative(absRoot, absKnow);
+  if (!relKnow || relKnow.startsWith('..') || path.isAbsolute(relKnow)) {
+    throw new Error(`Invalid knowledgeDir "${knowledgeDir}": must stay strictly inside "${absRoot}"`);
+  }
+  const knowRel = posix(relKnow);
   const paths = { graphJson: path.join(absKnow, 'graph.json'), graphReport: path.join(absKnow, 'GRAPH_REPORT.md'), graphHtml: path.join(absKnow, 'graph.html') };
   const fingerprint = computeRepoFingerprint(absRoot, knowRel); const existing = readJsonSafe(paths.graphJson);
   if (!force && existing && fs.existsSync(paths.graphReport) && fs.existsSync(paths.graphHtml) && existing.fingerprint?.treeDigest === fingerprint.treeDigest) {

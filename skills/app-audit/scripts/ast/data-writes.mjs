@@ -3,7 +3,7 @@
 // Useful before hardening Firestore rules, Supabase RLS, or backend API boundaries.
 // Usage: node data-writes.mjs [--root .] [--dir src]... [--collection orders] [--include-server]
 import path from 'node:path';
-import { parseArgs, resolveRoot, gitFiles, readText, isMain, SOURCE_FILE, EXCLUDED_DIR, TEST_FILE } from './lib.mjs';
+import { parseArgs, resolveRoot, gitFiles, readText, isMain, fail, SOURCE_FILE, EXCLUDED_DIR, TEST_FILE } from './lib.mjs';
 
 const WRITE_CALL = /\b(?:updateDoc|setDoc|addDoc|deleteDoc)\s*\(|\b(?:batch|transaction|tx)\.(?:set|update|delete)\s*\(|\.(?:update|set|add|insert|upsert|delete)\s*\(\s*\{|\.delete\s*\(\s*\)/;
 const COLLECTION_HINTS = [
@@ -56,13 +56,17 @@ function print(writes) {
 }
 
 if (isMain(import.meta.url)) {
-  const options = parseArgs(process.argv.slice(2), {
-    root: { type: 'string', default: '.' },
-    dir: { type: 'list' },
-    collection: { type: 'string', default: null },
-    'include-server': { type: 'boolean', default: false },
-  });
-  print(findClientWrites(resolveRoot(options.root), {
-    dirs: options.dir, collection: options.collection, includeServer: options['include-server'],
-  }));
+  try {
+    const options = parseArgs(process.argv.slice(2), {
+      root: { type: 'string', default: '.' },
+      dir: { type: 'list' },
+      collection: { type: 'string', default: null },
+      'include-server': { type: 'boolean', default: false },
+    });
+    print(findClientWrites(resolveRoot(options.root), {
+      dirs: options.dir, collection: options.collection, includeServer: options['include-server'],
+    }));
+  } catch (err) {
+    fail(err.message);
+  }
 }

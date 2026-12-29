@@ -1,6 +1,6 @@
 # Lens: Financial Integrity, Payments & Transactions
 
-- **Server-Side Authority**: Verify prices, taxes, discounts, promo codes, shipping fees, and totals are recomputed server-side inside atomic transactions (`runTransaction` / DB transactions) — never trusted from client payloads.
-- **Idempotency & Webhooks**: Check payment gateways (live vs sandbox keys, webhook signature/HMAC, idempotency keys, double-credit/double-decrement protection).
+- **Server-Side Authority & Numeric Bounds**: Verify prices, taxes, discounts, shipping fees, and totals are recomputed server-side inside atomic transactions (`runTransaction` / DB transactions) — never trusted from client payloads. Explicitly reject client-supplied payment statuses (`status: "paid"` / `paye`), client-edited prices, and invalid quantities (enforce strict positive integer bounds `quantity >= 1`, upper caps, and finite non-negative amounts — blocking `-1`, `0`, `NaN`, `Infinity`, and fractional bypasses).
+- **Promo Codes, Idempotency & Webhooks**: Verify promo/coupon redemptions enforce atomic per-user and global usage limits inside the checkout transaction (preventing parallel x100 reuse race conditions). Check payment gateways (live vs sandbox keys, webhook signature/HMAC, idempotency keys, double-credit/double-decrement protection).
 - **Currency & Rounding**: Verify dynamic exchange-rate resolution (no hardcoded rates), consistent rounding parity between client/POS/server, and explicit handling when rates are unavailable.
 - **Stock & Offline Queue**: Check inventory decrement atomicity, out-of-stock guards, refund/cancellation rollbacks, and offline POS queue replay safety.

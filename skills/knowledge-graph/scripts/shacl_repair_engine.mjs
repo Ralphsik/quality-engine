@@ -42,7 +42,7 @@ function buildUnionIndex(dataset) {
   const disjointPairs = [];
   const seenDisjoint = new Set();
   for (const q of quads) {
-    if (q.meta && q.g === NAMED_GRAPHS.INFERRED) metaByKey.set(`${q.s}|${q.p}|${q.o}`, q.meta);
+    if (q.meta && q.g === NAMED_GRAPHS.INFERRED) metaByKey.set(`${q.s}\0${q.p}\0${q.o}`, q.meta);
     if (!propsBySubj.has(q.s)) propsBySubj.set(q.s, new Map());
     const pm = propsBySubj.get(q.s);
     if (!pm.has(q.p)) pm.set(q.p, new Set());
@@ -56,7 +56,7 @@ function buildUnionIndex(dataset) {
       if (!subClasses.has(q.s)) subClasses.set(q.s, new Set());
       subClasses.get(q.s).add(q.o);
     } else if (q.p === 'owl:disjointWith') {
-      const pairKey = [q.s, q.o].sort().join('|');
+      const pairKey = [q.s, q.o].sort().join('\0');
       if (!seenDisjoint.has(pairKey)) {
         seenDisjoint.add(pairKey);
         disjointPairs.push([q.s, q.o]);
@@ -73,7 +73,7 @@ function getSource(idx, subj) {
 }
 
 function getJustification(idx, s, p, o) {
-  const meta = idx.metaByKey.get(`${s}|${p}|${o}`);
+  const meta = idx.metaByKey.get(`${s}\0${p}\0${o}`);
   if (meta?.justification) return meta.justification;
   return `${s} ${p} ${o}`;
 }
@@ -168,13 +168,15 @@ function evaluateShacl(idx, shapesDoc, { hasRulesFile = false, strictOntology = 
   }
   const activeShapes = shapeStats.filter((s) => !s.silent).length;
   const silentShapes = shapeStats.length - activeShapes;
+  const moduleCount = idx.subjByType.get('qe:Module')?.size || 0;
   const conforms = violations.length === 0 && (!strictOntology || warnings.length === 0);
-  return { conforms, violations, warnings, shapeStats, activeShapes, silentShapes };
+  const status = !conforms ? 'NON_CONFORMANT' : (activeShapes === 0 && moduleCount > 0 ? 'INCONCLUSIVE' : 'CONFORMANT');
+  return { conforms, status, moduleCount, violations, warnings, shapeStats, activeShapes, silentShapes };
 }
 
-function simulateSafeRepair(dataset, shapesDoc, opts, mutateFn, verifyResolvedFn) {
-  const baseIdx = buildUnionIndex(dataset);
-  const baseClashes = checkOwlConsistency(baseIdx).clashes.length;
+const MAX_REPAIR_SIMULATIONS = 15;
+
+function simulateSafeRepair(dataset, shapesDoc, opts, baseClashes, mutateFn, verifyResolvedFn) {
   const sim = dataset.clone();
   mutateFn(sim);
   sim.removeQuad(null, null, null, NAMED_GRAPHS.INFERRED);
@@ -185,12 +187,18 @@ function simulateSafeRepair(dataset, shapesDoc, opts, mutateFn, verifyResolvedFn
   return simCons.clashes.length <= baseClashes && verifyResolvedFn(simCons, simShacl);
 }
 
-function buildCandidatesForShape(dataset, shapesDoc, opts, f) {
+function maybeSimulate(dataset, shapesDoc, opts, simCtx, mutateFn, verifyResolvedFn) {
+  if (!simCtx.allowSim || simCtx.remaining <= 0) return false;
+  simCtx.remaining -= 1;
+  return simulateSafeRepair(dataset, shapesDoc, opts, simCtx.baseClashes, mutateFn, verifyResolvedFn);
+}
+
+function buildCandidatesForShape(dataset, shapesDoc, opts, f, simCtx) {
   const subj = f.focusNode || f.subject;
   const base = { findingId: f.shapeId || f.id, focusNode: subj, file: f.file, line: f.line, severity: f.severity || 'OWL_CLASH' };
   const isSec = f.shapeId === 'qe:SensitiveCollectionGuardShape' || f.classes?.includes('qe:PublicWritableCollection');
   if (isSec) {
-    const safeOk = simulateSafeRepair(dataset, shapesDoc, opts, (sim) => {
+    const safeOk = maybeSimulate(dataset, shapesDoc, opts, simCtx, (sim) => {
       sim.removeQuad(subj, 'qe:guardedByPublicWriteRule', 'true', NAMED_GRAPHS.ABOX);
       sim.removeQuad(subj, 'rdf:type', 'qe:PublicWritableCollection', NAMED_GRAPHS.ABOX);
       sim.addQuad(subj, 'qe:guardedByRule', 'proj:repair_auth_rule', NAMED_GRAPHS.ABOX);
@@ -203,7 +211,7 @@ function buildCandidatesForShape(dataset, shapesDoc, opts, f) {
   }
   const isAtom = f.shapeId === 'qe:FinancialAtomicityShape' || f.classes?.includes('qe:NonAtomicWrite');
   if (isAtom) {
-    const safeOk = simulateSafeRepair(dataset, shapesDoc, opts, (sim) => {
+    const safeOk = maybeSimulate(dataset, shapesDoc, opts, simCtx, (sim) => {
       sim.removeQuad(subj, 'rdf:type', 'qe:NonAtomicWrite', NAMED_GRAPHS.ABOX);
       sim.addQuad(subj, 'rdf:type', 'qe:AtomicTransactionWrite', NAMED_GRAPHS.ABOX);
     }, (c, sh) => !c.clashes.some((x) => x.subject === subj && x.classes.includes('qe:NonAtomicWrite'))
@@ -219,10 +227,13 @@ function buildCandidatesForShape(dataset, shapesDoc, opts, f) {
     'qe:CleanArchitectureUIShape': { action: `Move direct DB write out of UI component ${f.label} into a domain service or hook`, mutate: (s) => { s.removeQuad(subj, 'qe:performsDirectWrite', 'true', NAMED_GRAPHS.ABOX); } },
     'qe:RealtimeCleanupShape': { action: `Return listener unsubscribe/cleanup disposer from ${f.label}`, mutate: (s) => { s.removeQuad(subj, 'qe:missingCleanup', 'true', NAMED_GRAPHS.ABOX); s.addQuad(subj, 'qe:missingCleanup', 'false', NAMED_GRAPHS.ABOX); } },
     'qe:CriticalHubTestShape': { action: `Add unit/integration test coverage for critical hub ${f.label}`, mutate: (s) => { s.removeQuad(subj, 'qe:hasTestCoverage', 'false', NAMED_GRAPHS.ABOX); s.addQuad(subj, 'qe:hasTestCoverage', 'true', NAMED_GRAPHS.ABOX); } },
+    'qe:InjectionSafetyShape': { action: `Replace raw HTML/SQL sink in ${f.label} with parameterized queries and sanitized/text-only rendering`, mutate: (s) => { s.removeQuad(subj, 'qe:hasUnsanitizedXssSink', 'true', NAMED_GRAPHS.ABOX); s.removeQuad(subj, 'qe:hasUnsafeSqlConcat', 'true', NAMED_GRAPHS.ABOX); s.addQuad(subj, 'qe:hasUnsanitizedXssSink', 'false', NAMED_GRAPHS.ABOX); s.addQuad(subj, 'qe:hasUnsafeSqlConcat', 'false', NAMED_GRAPHS.ABOX); } },
+    'qe:UploadValidationShape': { action: `Add MIME/magic-byte allowlist, max size cap, and safe filename generation to upload handler ${f.label}`, mutate: (s) => { s.removeQuad(subj, 'qe:hasUploadValidation', 'false', NAMED_GRAPHS.ABOX); s.addQuad(subj, 'qe:hasUploadValidation', 'true', NAMED_GRAPHS.ABOX); } },
+    'qe:PromptInjectionGuardShape': { action: `Add system-instruction separation, output schema validation, and server-side RBAC guards to AI module ${f.label}`, mutate: (s) => { s.removeQuad(subj, 'qe:hasPromptBoundaryGuard', 'false', NAMED_GRAPHS.ABOX); s.addQuad(subj, 'qe:hasPromptBoundaryGuard', 'true', NAMED_GRAPHS.ABOX); } },
   };
   const entry = simpleMap[f.shapeId];
   if (!entry) return [];
-  const safeOk = simulateSafeRepair(dataset, shapesDoc, opts, entry.mutate, (_, sh) =>
+  const safeOk = maybeSimulate(dataset, shapesDoc, opts, simCtx, entry.mutate, (_, sh) =>
     ![...sh.violations, ...sh.warnings].some((x) => x.shapeId === f.shapeId && x.focusNode === subj));
   return [{ ...base, action: entry.action, rationale: f.repairHint || 'Resolves SHACL finding while preserving guards.', guardCost: 0, destroysGuard: false, verifiedConsistent: safeOk }];
 }
@@ -230,15 +241,20 @@ function buildCandidatesForShape(dataset, shapesDoc, opts, f) {
 function generateRepairs(dataset, shapesDoc, opts, owlConsistency, shacl) {
   const seen = new Set();
   const repairs = [];
-  const items = [...owlConsistency.clashes, ...shacl.violations, ...shacl.warnings];
-  for (const item of items) {
-    for (const r of buildCandidatesForShape(dataset, shapesDoc, opts, item)) {
-      const key = `${r.focusNode}|${r.action}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      repairs.push(r);
+  const simCtx = { remaining: MAX_REPAIR_SIMULATIONS, baseClashes: owlConsistency.clashes.length, allowSim: true };
+  const pushItems = (items, allowSim) => {
+    simCtx.allowSim = allowSim;
+    for (const item of items) {
+      for (const r of buildCandidatesForShape(dataset, shapesDoc, opts, item, simCtx)) {
+        const key = `${r.focusNode}\0${r.action}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        repairs.push(r);
+      }
     }
-  }
+  };
+  pushItems([...owlConsistency.clashes, ...shacl.violations], true);
+  pushItems(shacl.warnings, false);
   const sevRank = (s) => (s === 'OWL_CLASH' ? 0 : s === 'sh:Violation' ? 1 : 2);
   repairs.sort((a, b) => a.guardCost - b.guardCost || Number(b.verifiedConsistent) - Number(a.verifiedConsistent) || sevRank(a.severity) - sevRank(b.severity));
   return repairs;
@@ -253,18 +269,18 @@ export function validateOntologyAndShacl(dataset, { hasRulesFile = false, strict
   const shacl = evaluateShacl(idx, shapesDoc, opts);
   const repairs = generateRepairs(dataset, shapesDoc, opts, owlConsistency, shacl);
   const ok = owlConsistency.consistent && shacl.violations.length === 0 && (!strictOntology || shacl.warnings.length === 0);
-  return { ok, owlConsistency, shacl, repairs };
+  return { ok, strict: Boolean(strictOntology), owlConsistency, shacl, repairs };
 }
 
 function renderOntoReport(summary) {
   const lines = [
     '# Ontology & SHACL Verification Report',
     '',
-    `- Status: ${summary.ok ? 'PASS' : 'FAIL'}`,
+    `- Status: ${summary.ok ? (summary.shacl.status === 'INCONCLUSIVE' ? 'INCONCLUSIVE (0 active SHACL shapes)' : 'PASS') : 'FAIL'}`,
     `- Canonical SHA-256: \`${summary.canonicalHash}\``,
     `- Total Quads: ${summary.quadCount} (T-Box: ${summary.tboxStats.triples}, A-Box: ${summary.aboxStats.triples}, Inferred: ${summary.reasoningStats.inferredCount})`,
     `- OWL Consistent: ${summary.owlConsistency.consistent} (clashes: ${summary.owlConsistency.clashes.length}, unsatisfiable classes: ${summary.owlConsistency.unsatisfiableClasses.length})`,
-    `- SHACL Shapes: ${summary.shacl.activeShapes} active, ${summary.shacl.silentShapes} silent | Violations: ${summary.shacl.violations.length}, Warnings: ${summary.shacl.warnings.length}`,
+    `- SHACL Status: ${summary.shacl.status} | Shapes: ${summary.shacl.activeShapes} active, ${summary.shacl.silentShapes} silent | Violations: ${summary.shacl.violations.length}, Warnings: ${summary.shacl.warnings.length}`,
     '',
     '## Shape Coverage',
     ...summary.shacl.shapeStats.map((s) => `- \`${s.shapeId}\` (${s.severity}): focusNodes=${s.focusNodeCount}, silent=${s.silent}, issues=${s.violationCount}`),
@@ -287,7 +303,7 @@ function renderOntoReport(summary) {
 
 export function verifyAndPersistOntology(ontologyResult, { ontoDir, hasRulesFile = false, strictOntology = false } = {}) {
   const { dataset, tboxStats, aboxStats, reasoningStats, semanticDrift } = ontologyResult;
-  const { ok, owlConsistency, shacl, repairs } = validateOntologyAndShacl(dataset, { hasRulesFile, strictOntology });
+  const { ok, strict, owlConsistency, shacl, repairs } = validateOntologyAndShacl(dataset, { hasRulesFile, strictOntology });
   const { canonicalNQuads, canonicalHash, quadCount } = dataset.canonicalizeGraph();
   fs.mkdirSync(ontoDir, { recursive: true });
   const paths = {
@@ -301,7 +317,7 @@ export function verifyAndPersistOntology(ontologyResult, { ontoDir, hasRulesFile
     provLog: path.join(ontoDir, 'prov-log.jsonl'),
   };
   const report = {
-    ok, canonicalHash, quadCount, owlConsistency, shacl, repairs,
+    ok, strict, canonicalHash, quadCount, owlConsistency, shacl, repairs,
     reasoningStats: { iterations: reasoningStats.iterations, converged: reasoningStats.converged, inferredCount: reasoningStats.inferredCount, ruleHits: reasoningStats.ruleHits },
     tboxStats, aboxStats, semanticDrift, paths,
   };

@@ -10,15 +10,16 @@ import {
   findShortestPath,
   queryGraph,
 } from './graph_builder.mjs';
-import { buildAndReasonOntology, modifyOntologyAxiom } from './ontology_engine.mjs';
+import { buildAndReasonOntology, modifyOntologyAxiom, runEbrAlignment } from './ontology_engine.mjs';
 import { ensureKnowledgeBase } from './qe_knowledge.mjs';
-import { readProvenance } from './rdf_store.mjs';
+import { RdfDataset, readProvenance } from './rdf_store.mjs';
 import { verifyAndPersistOntology } from './shacl_repair_engine.mjs';
 
-const SERVER_INFO = { name: 'quality-engine-knowledge-graph', version: '2.0.0' };
+const SERVER_INFO = { name: 'quality-engine-knowledge-graph', version: '2.1.0' };
 const PROTOCOL_VERSION = '2024-11-05';
+const MAX_BUFFER_BYTES = 4 * 1024 * 1024;
 
-const rootProp = { type: 'string', description: 'Optional repository root path.' };
+const rootProp = { type: 'string', description: 'Optional repository root path (must stay within server root).' };
 
 export const MCP_TOOLS = [
   {
@@ -134,8 +135,24 @@ export const MCP_TOOLS = [
   },
 ];
 
+function isPlainObject(val) {
+  return val !== null && typeof val === 'object' && !Array.isArray(val);
+}
+
 function resolveRoot(args, defaultRoot) {
-  return args?.root ? path.resolve(defaultRoot, String(args.root)) : path.resolve(defaultRoot);
+  const base = path.resolve(defaultRoot);
+  const resolved = args?.root ? path.resolve(base, String(args.root)) : base;
+  const rel = path.relative(base, resolved);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error(`Path traversal rejected: root "${args.root}" escapes allowed root "${base}"`);
+  }
+  if (fs.existsSync(base) && fs.existsSync(resolved)) {
+    const realRel = path.relative(fs.realpathSync(base), fs.realpathSync(resolved));
+    if (realRel.startsWith('..') || path.isAbsolute(realRel)) {
+      throw new Error(`Symlink escape rejected: root "${args.root}" resolves outside "${base}"`);
+    }
+  }
+  return resolved;
 }
 
 function readProfile(targetRoot) {
@@ -143,7 +160,7 @@ function readProfile(targetRoot) {
   if (!fs.existsSync(p)) return {};
   try {
     const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
-    return parsed && typeof parsed === 'object' ? parsed : {};
+    return isPlainObject(parsed) ? parsed : {};
   } catch (err) {
     process.stderr.write(`[mcp_server] Failed to parse .quality-engine.json: ${err.message}\n`);
     return {};
@@ -187,9 +204,17 @@ const TOOL_HANDLERS = {
     const rep = rerunOntology(r, a);
     return { ok: rep.ok, canonicalHash: rep.canonicalHash, owlConsistency: rep.owlConsistency, reasoningStats: rep.reasoningStats };
   },
-  run_ebr_alignment: (r) => {
+  run_ebr_alignment: (r, a) => {
     const kb = ensureKnowledgeBase(r);
-    return { canonicalHash: kb.canonicalHash, semanticDrift: kb.ontologyReport?.semanticDrift || {} };
+    if (a.threshold === undefined) {
+      return { canonicalHash: kb.canonicalHash, semanticDrift: kb.ontologyReport?.semanticDrift || {} };
+    }
+    const threshold = Number(a.threshold);
+    if (!Number.isFinite(threshold) || threshold < 0 || threshold > 1) {
+      throw new Error('Invalid threshold: expected a number between 0 and 1');
+    }
+    const semanticDrift = runEbrAlignment(kb.graph, new RdfDataset(), { threshold });
+    return { canonicalHash: kb.canonicalHash, semanticDrift };
   },
   validate_shacl: (r, a) => {
     const kb = ensureKnowledgeBase(r, { strictOntology: a.strictOntology });
@@ -215,13 +240,19 @@ function invokeTool(name, args, defaultRoot) {
 }
 
 function handleToolsCall(id, params, defaultRoot) {
-  const toolName = params?.name;
+  if (!isPlainObject(params)) {
+    return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid params: expected object' } };
+  }
+  const toolName = params.name;
   const known = MCP_TOOLS.some((t) => t.name === toolName);
   if (!known) {
     return { jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown tool: ${toolName}` } };
   }
+  if (params.arguments !== undefined && !isPlainObject(params.arguments)) {
+    return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Invalid params: arguments must be a plain object' } };
+  }
   try {
-    const payload = invokeTool(toolName, params?.arguments || {}, defaultRoot);
+    const payload = invokeTool(toolName, params.arguments || {}, defaultRoot);
     const text = typeof payload === 'string' ? payload : JSON.stringify(payload, null, 2);
     return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text }], isError: false } };
   } catch (err) {
@@ -234,14 +265,12 @@ function handleToolsCall(id, params, defaultRoot) {
 }
 
 export function handleMcpRequest(request, { root = process.cwd() } = {}) {
-  if (!request || typeof request !== 'object' || typeof request.method !== 'string') {
+  if (!isPlainObject(request) || request.jsonrpc !== '2.0' || typeof request.method !== 'string') {
     return { jsonrpc: '2.0', id: request?.id ?? null, error: { code: -32600, message: 'Invalid Request' } };
   }
   const { id, method, params } = request;
-  const isNotification = id === undefined || id === null;
-  if (method === 'notifications/initialized' || (method.startsWith('notifications/') && isNotification)) {
-    return null;
-  }
+  const isNotification = !Object.hasOwn(request, 'id') || id === undefined;
+  if (isNotification) return null;
   if (method === 'initialize') {
     return {
       jsonrpc: '2.0',
@@ -252,7 +281,6 @@ export function handleMcpRequest(request, { root = process.cwd() } = {}) {
   if (method === 'ping') return { jsonrpc: '2.0', id, result: {} };
   if (method === 'tools/list') return { jsonrpc: '2.0', id, result: { tools: MCP_TOOLS } };
   if (method === 'tools/call') return handleToolsCall(id, params, root);
-  if (isNotification) return null;
   return { jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } };
 }
 
@@ -278,12 +306,18 @@ function tryExtractFrame(buf) {
     const match = /content-length:\s*(\d+)/i.exec(header);
     if (!match) return { error: 'Missing Content-Length header', rest: buf.subarray(sepIdx + sepLen), framed: true };
     const len = Number(match[1]);
+    if (!Number.isSafeInteger(len) || len > MAX_BUFFER_BYTES) {
+      return { error: `Content-Length exceeds maximum allowed size (${MAX_BUFFER_BYTES} bytes)`, rest: Buffer.alloc(0), framed: true };
+    }
     const bodyStart = sepIdx + sepLen;
     if (buf.length < bodyStart + len) return null;
     return { body: buf.toString('utf8', bodyStart, bodyStart + len), rest: buf.subarray(bodyStart + len), framed: true };
   }
   const nlIdx = buf.indexOf('\n');
   if (nlIdx === -1) return null;
+  if (nlIdx > MAX_BUFFER_BYTES) {
+    return { error: `Message exceeds maximum allowed size (${MAX_BUFFER_BYTES} bytes)`, rest: buf.subarray(nlIdx + 1), framed: false };
+  }
   return { body: buf.toString('utf8', 0, nlIdx).trim(), rest: buf.subarray(nlIdx + 1), framed: false };
 }
 
@@ -311,6 +345,11 @@ function startStdioServer(defaultRoot) {
     }
   };
   process.stdin.on('data', (chunk) => {
+    if (buffer.length + chunk.length > MAX_BUFFER_BYTES) {
+      buffer = Buffer.alloc(0);
+      writeFrame({ jsonrpc: '2.0', id: null, error: { code: -32700, message: `Stdin buffer exceeds maximum size (${MAX_BUFFER_BYTES} bytes)` } }, false);
+      return;
+    }
     buffer = Buffer.concat([buffer, chunk]);
     processBuffer();
   });
@@ -319,7 +358,7 @@ function startStdioServer(defaultRoot) {
 function isMainModule() {
   if (!process.argv[1]) return false;
   try { return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)); }
-  catch (err) { return path.resolve(process.argv[1]) === fileURLToPath(import.meta.url); }
+  catch (err) { void err; return path.resolve(process.argv[1]) === fileURLToPath(import.meta.url); }
 }
 
 if (isMainModule()) {

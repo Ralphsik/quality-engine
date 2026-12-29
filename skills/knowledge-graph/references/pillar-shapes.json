@@ -1,5 +1,5 @@
 {
-  "version": "2.0.0",
+  "version": "2.1.0",
   "title": "Quality Engine 5-Pillar SHACL Core Shapes",
   "description": "Post-reasoning W3C SHACL Core shapes evaluated across A-Box union T-Box union Inferred graphs.",
   "shapes": [
@@ -123,6 +123,60 @@
         }
       ],
       "repairHint": "Add a unit or integration test suite importing and verifying the hub module."
+    },
+    {
+      "id": "qe:InjectionSafetyShape",
+      "severity": "sh:Violation",
+      "pillar": "Pillar 2 (Security & Injection Prevention)",
+      "targetClasses": ["qe:InjectionSinkModule"],
+      "description": "Modules must not pass unsanitized data to HTML/XSS sinks or concatenate/interpolate variables into SQL queries.",
+      "checks": [
+        {
+          "kind": "propertyNotEquals",
+          "property": "qe:hasUnsanitizedXssSink",
+          "value": "true",
+          "message": "Module uses an unsanitized HTML/XSS sink (innerHTML, dangerouslySetInnerHTML, document.write, v-html, or mark_safe) without a detected sanitizer."
+        },
+        {
+          "kind": "propertyNotEquals",
+          "property": "qe:hasUnsafeSqlConcat",
+          "value": "true",
+          "message": "Module interpolates or concatenates dynamic values into an SQL query string instead of using parameterized bindings."
+        }
+      ],
+      "repairHint": "Use parameterized SQL queries and safe DOM text APIs or an explicit HTML sanitizer (DOMPurify/bleach/escapeHtml)."
+    },
+    {
+      "id": "qe:UploadValidationShape",
+      "severity": "sh:Warning",
+      "pillar": "Pillar 2 (Security & File Upload Hardening)",
+      "targetClasses": ["qe:FileUploadHandler"],
+      "description": "File upload handlers must validate MIME/magic-bytes, file size limits, and safe server-generated filenames.",
+      "checks": [
+        {
+          "kind": "propertyNotEquals",
+          "property": "qe:hasUploadValidation",
+          "value": "false",
+          "message": "File upload handler lacks detected MIME/type allowlist and size-limit or safe-filename validation."
+        }
+      ],
+      "repairHint": "Validate MIME/magic bytes against a strict allowlist, enforce max file size limits, and rename uploads safely."
+    },
+    {
+      "id": "qe:PromptInjectionGuardShape",
+      "severity": "sh:Warning",
+      "pillar": "Pillar 2 (Security & AI Prompt Boundaries)",
+      "targetClasses": ["qe:AiPromptModule"],
+      "description": "AI/LLM invocation modules should separate system instructions from user input and validate structured outputs or tool calls.",
+      "checks": [
+        {
+          "kind": "propertyNotEquals",
+          "property": "qe:hasPromptBoundaryGuard",
+          "value": "false",
+          "message": "AI/LLM module invokes model completion without detected system-instruction boundary, output schema validation, or prompt guardrail."
+        }
+      ],
+      "repairHint": "Separate system instructions from untrusted user input, validate tool arguments/outputs with strict schemas, and enforce RBAC server-side."
     }
   ]
 }

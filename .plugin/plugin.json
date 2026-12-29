@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "quality-engine",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Unified engineering standard & AI agent plugin: clean-room Graphify + OntoSource + Ontosphere knowledge graph & formal OWL/SHACL first-line gate, 5 Engineering Pillars, adaptive coding discipline (EGM + Superpowers) with 26 stack guides, 360° & pre-prod audits with Goldfish counter-review, fix evaluation, opt-in automation, and stack-aware skill advisor.",
   "author": {
     "name": "Ralphsik",

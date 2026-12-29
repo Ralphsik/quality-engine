@@ -2,6 +2,7 @@
 // Copyright 2026 Quality Engine Contributors. Licensed under Apache-2.0.
 // Unified Graphify + OntoSource + Ontosphere first-line CLI and module API.
 import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,10 +13,11 @@ import { verifyAndPersistOntology } from './shacl_repair_engine.mjs';
 
 const BRIEF_CHAR_CAP = 4400;
 const LENS_BRIEF_CHAR_CAP = 2400;
+const SAFE_GIT_REF_RE = /^[A-Za-z0-9][A-Za-z0-9._/~^@-]*$/;
 
 const LENS_SPECS = {
-  'security-rbac': { re: /auth|rbac|role|perm|rule|guard|token|hmac|secret|kyc|admin|security|session|uid|public/i, kinds: ['service', 'entrypoint', 'route', 'config'], shapes: ['SensitiveCollectionGuardShape', 'BoundaryValidationShape'], nodeTypes: ['security_rule', 'collection'] },
-  'financial-transactions': { re: /wallet|payment|transaction|payout|ledger|refund|billing|balance|escrow|money|price|amount|fee|transfer|credit|debit/i, kinds: ['service', 'entrypoint', 'shared'], shapes: ['FinancialAtomicityShape', 'SensitiveCollectionGuardShape'], nodeTypes: ['collection'] },
+  'security-rbac': { re: /auth|rbac|role|perm|rule|guard|token|hmac|secret|kyc|admin|security|session|uid|public|idor|otp|xss|sql|upload|prompt|llm|injection/i, kinds: ['service', 'entrypoint', 'route', 'config'], shapes: ['SensitiveCollectionGuardShape', 'BoundaryValidationShape', 'InjectionSafetyShape', 'UploadValidationShape', 'PromptInjectionGuardShape'], nodeTypes: ['security_rule', 'collection'] },
+  'financial-transactions': { re: /wallet|payment|transaction|payout|ledger|refund|billing|balance|escrow|money|price|amount|fee|transfer|credit|debit|promo|coupon|quantity|cart|checkout/i, kinds: ['service', 'entrypoint', 'shared'], shapes: ['FinancialAtomicityShape', 'SensitiveCollectionGuardShape'], nodeTypes: ['collection'] },
   'cloud-cost-perf': { re: /listener|snapshot|interval|query|cache|batch|cron|function|trigger|worker|perf|cost|index|storage|cloud/i, kinds: ['service', 'hook', 'entrypoint', 'script'], shapes: ['RealtimeCleanupShape', 'PackageCycleShape'], nodeTypes: ['module', 'package'] },
   'routes-navigation': { re: /route|nav|page|screen|layout|link|redirect|router|path|tab|menu|modal|deep/i, kinds: ['route', 'ui-component', 'entrypoint'], shapes: ['CleanArchitectureUIShape', 'BoundaryValidationShape'], nodeTypes: ['module', 'symbol'] },
   'seo-legal-compliance': { re: /seo|meta|sitemap|robots|privacy|terms|legal|consent|gdpr|compliance|policy|cookie|head|og:|manifest|license/i, kinds: ['route', 'ui-component', 'config'], shapes: ['BoundaryValidationShape'], nodeTypes: ['doc_concept', 'module'] },
@@ -34,12 +36,25 @@ function readJsonFile(filePath, warnLabel = null) {
   }
 }
 
+export function assertValidGitRef(ref, label = 'ref') {
+  if (typeof ref !== 'string' || !SAFE_GIT_REF_RE.test(ref) || ref.includes('..') || ref.startsWith('-')) {
+    throw new Error(`Invalid git ${label}: "${ref}"`);
+  }
+  return ref;
+}
+
 function loadKnowledgeConfig(root) {
-  const raw = readJsonFile(path.join(root, '.quality-engine.json'), '.quality-engine.json');
+  const absRoot = path.resolve(root);
+  const raw = readJsonFile(path.join(absRoot, '.quality-engine.json'), '.quality-engine.json');
   const profile = raw && typeof raw === 'object' ? raw : {};
   const knowledgeDirRel = typeof profile.knowledgeDir === 'string' && profile.knowledgeDir.trim()
     ? profile.knowledgeDir.trim().replace(/\\/g, '/').replace(/\/+$/, '') : 'graphify-out';
-  return { profile, knowledgeDirRel, knowledgeDir: path.resolve(root, knowledgeDirRel), strictOntology: profile.strictOntology === true };
+  const knowledgeDir = path.resolve(absRoot, knowledgeDirRel);
+  const rel = path.relative(absRoot, knowledgeDir);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error(`Invalid knowledgeDir "${knowledgeDirRel}": must stay strictly inside "${absRoot}"`);
+  }
+  return { profile, knowledgeDirRel: rel.split(path.sep).join('/'), knowledgeDir, strictOntology: profile.strictOntology === true };
 }
 
 function buildPaths(knowledgeDir) {
@@ -100,17 +115,22 @@ function summarizeReportCounts(graph, report) {
 function formatFirstLineBrief({ ok, cacheStatus, graph, report }) {
   const c = summarizeReportCounts(graph, report);
   const owl = report?.owlConsistency || { consistent: true, unsatisfiableClasses: [], clashes: [] };
+  const shaclStatus = report?.shacl?.status || (ok ? 'CONFORMANT' : 'NON_CONFORMANT');
   const violations = Array.isArray(report?.shacl?.violations) ? report.shacl.violations : [];
   const warnings = Array.isArray(report?.shacl?.warnings) ? report.shacl.warnings : [];
   const repairs = Array.isArray(report?.repairs) ? report.repairs : [];
   const drift = report?.semanticDrift || {};
+  const statusLabel = !ok ? 'NO-GO ❌' : (shaclStatus === 'INCONCLUSIVE' ? 'INCONCLUSIVE ⚠️ (0 active SHACL shapes)' : 'GO ✅');
   const lines = [
     '# Quality Engine First-Line Brief', '',
-    `- **Status:** ${ok ? 'GO ✅' : 'NO-GO ❌'} | **Cache:** ${cacheStatus}`,
+    `- **Status:** ${statusLabel} | **Cache:** ${cacheStatus}`,
     `- **Canonical SHA-256:** \`${report?.canonicalHash || 'n/a'}\``,
     `- **Graph:** ${c.nodes} nodes, ${c.edges} edges, ${c.communities} communities, ${c.hubs} hubs, ${(graph?.packageCycles || []).length} pkg cycles, ${(graph?.deadFiles || []).length} dead files`,
-    `- **Ontology:** OWL ${owl.consistent ? 'consistent' : 'inconsistent'} (${(owl.unsatisfiableClasses || []).length} unsat, ${(owl.clashes || []).length} clashes) | SHACL ${violations.length} violations, ${warnings.length} warnings | Shapes ${c.active} active / ${c.silent} silent`,
+    `- **Ontology:** OWL ${owl.consistent ? 'consistent' : 'inconsistent'} (${(owl.unsatisfiableClasses || []).length} unsat, ${(owl.clashes || []).length} clashes) | SHACL ${shaclStatus} (${violations.length} violations, ${warnings.length} warnings) | Shapes ${c.active} active / ${c.silent} silent`,
   ];
+  if (shaclStatus === 'INCONCLUSIVE') {
+    lines.push('- **Note:** SHACL coverage is `INCONCLUSIVE` because 0 shapes matched focus nodes on this codebase; do not treat as blind conformance.');
+  }
   const blockers = [
     ...(owl.clashes || []).map((x) => `OWL: ${fmtLoc(x)} — ${fmtJustification(x) || 'disjointness clash'}`),
     ...violations.map((v) => `SHACL: ${fmtLoc(v)} — ${fmtShape(v) || 'violation'}: ${v.message || v.detail || ''}`),
@@ -138,24 +158,31 @@ function formatFirstLineBrief({ ok, cacheStatus, graph, report }) {
   return capText(`${lines.join('\n')}\n`, BRIEF_CHAR_CAP);
 }
 
-function computeEffectiveOk(report, effStrict) {
-  return report?.owlConsistency?.consistent === true
-    && (report?.shacl?.violations?.length || 0) === 0
-    && (!effStrict || (report?.shacl?.warnings?.length || 0) === 0);
+function computeCustomAxiomsDigest(ontoDir) {
+  const customPath = path.join(ontoDir, 'custom-axioms.json');
+  if (!fs.existsSync(customPath)) return 'none';
+  try {
+    return crypto.createHash('sha256').update(fs.readFileSync(customPath)).digest('hex');
+  } catch (err) {
+    void err;
+    return 'error';
+  }
 }
 
-function tryReadCache(paths, treeDigest, strictOntology, effStrict) {
+function tryReadCache(paths, treeDigest, customAxiomsDigest, effStrict) {
   const ready = fs.existsSync(paths.manifestJson) && fs.existsSync(paths.graphJson)
     && fs.existsSync(paths.firstLineBrief) && fs.existsSync(paths.reasoningReport);
   if (!ready) return null;
   const manifest = readJsonFile(paths.manifestJson);
   if (!manifest || manifest.treeDigest !== treeDigest) return null;
+  if ((manifest.customAxiomsDigest ?? 'none') !== customAxiomsDigest) return null;
+  if (Boolean(manifest.strictOntology) !== Boolean(effStrict)) return null;
   const graph = readJsonFile(paths.graphJson);
   const ontologyReport = readJsonFile(paths.reasoningReport);
   if (!graph || !ontologyReport) return null;
-  const ok = strictOntology === undefined ? Boolean(ontologyReport.ok) : computeEffectiveOk(ontologyReport, effStrict);
+  if (ontologyReport.strict !== undefined && Boolean(ontologyReport.strict) !== Boolean(effStrict)) return null;
   return {
-    ok, cacheStatus: 'CACHE_HIT', changedFiles: [], knowledgeDir: paths.knowledgeDir,
+    ok: Boolean(ontologyReport.ok), cacheStatus: 'CACHE_HIT', changedFiles: [], knowledgeDir: paths.knowledgeDir,
     canonicalHash: ontologyReport.canonicalHash, graph, graphSummary: graph.stats,
     ontologyReport, firstLineBrief: fs.readFileSync(paths.firstLineBrief, 'utf8'), paths,
   };
@@ -165,10 +192,11 @@ export function ensureKnowledgeBase(root = process.cwd(), { force = false, stric
   const absRoot = path.resolve(root);
   const cfg = loadKnowledgeConfig(absRoot);
   const paths = buildPaths(cfg.knowledgeDir);
-  const effStrict = strictOntology ?? cfg.strictOntology;
+  const effStrict = Boolean(strictOntology ?? cfg.strictOntology);
   const fp = computeRepoFingerprint(absRoot, cfg.knowledgeDirRel);
+  const customAxiomsDigest = computeCustomAxiomsDigest(paths.ontoDir);
   if (!force) {
-    const cached = tryReadCache(paths, fp.treeDigest, strictOntology, effStrict);
+    const cached = tryReadCache(paths, fp.treeDigest, customAxiomsDigest, effStrict);
     if (cached) return cached;
   }
   fs.mkdirSync(cfg.knowledgeDir, { recursive: true });
@@ -181,8 +209,8 @@ export function ensureKnowledgeBase(root = process.cwd(), { force = false, stric
   const firstLineBrief = formatFirstLineBrief({ ok: ontologyReport.ok, cacheStatus, graph: graphRes.graph, report: ontologyReport });
   fs.writeFileSync(paths.firstLineBrief, firstLineBrief, 'utf8');
   fs.writeFileSync(paths.manifestJson, `${JSON.stringify({
-    schemaVersion: '2.0.0', treeDigest: fp.treeDigest, headSha: fp.headSha,
-    canonicalHash: ontologyReport.canonicalHash, updatedAt: new Date().toISOString(),
+    schemaVersion: '2.1.0', treeDigest: fp.treeDigest, customAxiomsDigest, strictOntology: effStrict,
+    headSha: fp.headSha, canonicalHash: ontologyReport.canonicalHash, updatedAt: new Date().toISOString(),
   }, null, 2)}\n`, 'utf8');
   return {
     ok: Boolean(ontologyReport.ok), cacheStatus, changedFiles: graphRes.changedFiles || [],
@@ -206,7 +234,7 @@ function matchesText(item, re) {
 function matchesNodeForLens(node, lensName, spec) {
   if (spec.nodeTypes.includes(node.type) || spec.kinds.includes(node.kind)) return true;
   if (lensName === 'financial-transactions' && node.isFinancial) return true;
-  if (lensName === 'security-rbac' && (node.isSensitive || node.publicWrite || node.hasRule)) return true;
+  if (lensName === 'security-rbac' && (node.isSensitive || node.publicWrite || node.hasRule || node.hasUnsanitizedXssSink || node.hasUnsafeSqlConcat || node.isFileUploadHandler || node.isAiPromptModule)) return true;
   if ((lensName === 'cloud-cost-perf' || lensName === 'ux-a11y-offline') && (node.realtimeListeners || 0) > (node.cleanupDisposers || 0)) return true;
   if (lensName === 'architecture-shared-hygiene' && node.inCycle) return true;
   return matchesText(node, spec.re);
@@ -262,11 +290,12 @@ export function getLensContext(root, lensName) {
 function resolveGitChangedFiles(absRoot, files, baseSha, headSha) {
   const norm = (f) => f.trim().replace(/\\/g, '/').replace(/^\.\//, '');
   if (Array.isArray(files) && files.length > 0) return [...new Set(files.map(norm).filter(Boolean))];
-  if (!fs.existsSync(path.join(absRoot, '.git'))) return [];
+  if (baseSha) assertValidGitRef(baseSha, 'baseSha');
+  assertValidGitRef(headSha, 'headSha');
   try {
-    const args = baseSha ? ['diff', '--name-only', `${baseSha}..${headSha}`] : ['status', '--porcelain'];
+    const args = baseSha ? ['diff', '--name-only', `${baseSha}..${headSha}`, '--'] : ['status', '--porcelain'];
     const out = execFileSync('git', args, { cwd: absRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-    return [...new Set(out.split(/\r?\n/).filter(Boolean).map((ln) => {
+    return [...new Set(out.trimEnd().split(/\r?\n/).filter(Boolean).map((ln) => {
       if (baseSha) return norm(ln);
       const raw = ln.slice(3);
       return norm(raw.includes(' -> ') ? raw.split(' -> ').pop() : raw);
