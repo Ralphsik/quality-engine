@@ -123,4 +123,5 @@ This rule works with:
 - [testing.md](testing.md) - Test coverage requirements
 - [security.md](security.md) - Security checklist
 - [git-workflow.md](git-workflow.md) - Commit standards
-- [agents.md](agents.md) - Agent delegation
+- [development-workflow.md](development-workflow.md) - End-to-end delivery workflow
+- [AGENTS.md](../../../../rules/AGENTS.md) - Global Quality Engine routing & standards

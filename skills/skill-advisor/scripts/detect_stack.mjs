@@ -3,7 +3,6 @@
 // Usage: node detect_stack.mjs [projectDir] [--json]
 import fs from 'node:fs';
 import path from 'node:path';
-import { ensureKnowledgeBase } from '../../knowledge-graph/scripts/qe_knowledge.mjs';
 
 const args = process.argv.slice(2);
 const asJson = args.includes('--json');
@@ -79,7 +78,7 @@ if (hasDep('vite')) frameworks.add('Vite');
 if (hasDep('react-native') || hasDep('expo')) frameworks.add('React Native');
 if (hasDep('@angular/core')) frameworks.add('Angular');
 if (hasDep('vue')) frameworks.add('Vue');
-if (hasDep('express') || hasDep('fastify') || hasDep('nestjs')) frameworks.add('Node.js Backend');
+if (hasDep('express') || hasDep('fastify') || hasDep('@nestjs/core') || hasDep('nestjs')) frameworks.add('Node.js Backend');
 if (exists('pubspec.yaml')) frameworks.add('Flutter');
 if (exists('android/app/build.gradle') || exists('mobile/android') || pkgs.some((p) => exists(`${p.dir}/android/app/build.gradle`))) {
   frameworks.add('Android');
@@ -139,16 +138,21 @@ let knowledgeGraph = {
   canonicalHash: null,
   communities: 0,
   owlConsistent: true,
+  shaclStatus: 'SKIPPED',
   shaclViolations: 0,
+  shaclWarnings: 0,
 };
 try {
+  const { ensureKnowledgeBase } = await import('../../knowledge-graph/scripts/qe_knowledge.mjs');
   const kb = ensureKnowledgeBase(root);
   knowledgeGraph = {
     cacheStatus: kb.cacheStatus,
     canonicalHash: kb.canonicalHash,
     communities: Array.isArray(kb.graph?.communities) ? kb.graph.communities.length : 0,
     owlConsistent: Boolean(kb.ontologyReport?.owlConsistency?.consistent),
+    shaclStatus: kb.ontologyReport?.shacl?.status || 'UNKNOWN',
     shaclViolations: Array.isArray(kb.ontologyReport?.shacl?.violations) ? kb.ontologyReport.shacl.violations.length : 0,
+    shaclWarnings: Array.isArray(kb.ontologyReport?.shacl?.warnings) ? kb.ontologyReport.shacl.warnings.length : 0,
   };
 } catch (err) {
   knowledgeGraph = {
@@ -156,7 +160,9 @@ try {
     canonicalHash: null,
     communities: 0,
     owlConsistent: null,
+    shaclStatus: 'UNAVAILABLE',
     shaclViolations: 0,
+    shaclWarnings: 0,
     error: err.message,
   };
 }

@@ -40,7 +40,7 @@
 ## 4. Prioritized Remediation Roadmap & Verification
 | Check | Command / Source | Result |
 | :--- | :--- | :---: |
-| **Formal Graph/OWL/SHACL Gate** | `qe_knowledge.mjs ensure --root . --json` | ✅ / ❌ |
+| **Formal Graph/OWL/SHACL Gate** | `qe_knowledge.mjs ensure --root . --json` | ✅ / ⚠️ `INCONCLUSIVE` / ❌ |
 | **Canonical SHA-256** | `graphify-out/ontology/canonical.sha256` | `<sha256>` |
 | **AST & Graph Gate** | `qe_knowledge.mjs` (`packageCycles`, `unresolvedImports`) | ✅ / ❌ |
 | **Project Live Probe / Tests** | `.quality-engine.json` / Test suites | ✅ / ❌ |

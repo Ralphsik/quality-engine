@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { atomicWriteFileSync } from './path_guard.mjs';
 import { RdfDataset, NAMED_GRAPHS, isLiteralTerm, assertValidAxiomTerms } from './rdf_store.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -56,7 +57,7 @@ export function modifyOntologyAxiom(ontoDir, { op = 'add', subject, predicate, o
   const targetKey = key({ subject, predicate, object: objStr });
   const next = loadCustomAxioms(ontoDir).filter((a) => key(a) !== targetKey);
   if (op === 'add') next.push({ subject, predicate, object: objStr, addedAt: new Date().toISOString() });
-  fs.writeFileSync(filePath, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
+  atomicWriteFileSync(filePath, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
   return { ok: true, op, count: next.length, axioms: next, path: filePath };
 }
 
@@ -158,6 +159,9 @@ function applyTripleRules(dataset, schema, quads, srcIdx, hits) {
       for (const eq of schema.equiv.get(q.o) || []) added += addInferred(dataset, srcIdx, hits, 'equivalentClass', q.s, 'rdf:type', eq, `${q.s} a ${q.o}, ${q.o} equivalentClass ${eq}`);
     } else if (q.p === 'rdfs:subClassOf') {
       for (const sup2 of schema.subClass.get(q.o) || []) if (q.s !== sup2) added += addInferred(dataset, srcIdx, hits, 'subClassOf', q.s, 'rdfs:subClassOf', sup2, `${q.s} subClassOf ${q.o} subClassOf ${sup2}`);
+    } else if (q.p === 'owl:equivalentClass' && q.s !== q.o) {
+      added += addInferred(dataset, srcIdx, hits, 'equivalentClass', q.s, 'rdfs:subClassOf', q.o, `${q.s} equivalentClass ${q.o}`);
+      added += addInferred(dataset, srcIdx, hits, 'equivalentClass', q.o, 'rdfs:subClassOf', q.s, `${q.o} equivalentClass ${q.s}`);
     }
     for (const sp of schema.subProp.get(q.p) || []) added += addInferred(dataset, srcIdx, hits, 'subPropertyOf', q.s, sp, q.o, `${q.s} ${q.p} ${q.o}, ${q.p} subPropertyOf ${sp}`);
     for (const dom of schema.domain.get(q.p) || []) added += addInferred(dataset, srcIdx, hits, 'domain', q.s, 'rdf:type', dom, `${q.s} ${q.p} ${q.o}, domain ${dom}`);
@@ -294,7 +298,8 @@ function mapModuleNode(ds, n, iri, ctx) {
     ds.addQuad(iri, 'rdf:type', 'qe:RealtimeSubscriber', g);
     ds.addQuad(iri, 'qe:missingCleanup', (n.cleanupDisposers || 0) === 0 ? 'true' : 'false', g);
   }
-  if ((ctx.hubSet.has(n.id) || ctx.hubSet.has(n.file)) && !['test', 'config', 'script'].includes(n.kind)) {
+  const excludedKinds = ctx.treatScriptsAsLibrary ? ['test', 'config'] : ['test', 'config', 'script'];
+  if ((ctx.hubSet.has(n.id) || ctx.hubSet.has(n.file)) && !excludedKinds.includes(n.kind)) {
     ds.addQuad(iri, 'rdf:type', 'qe:CriticalModule', g);
     ds.addQuad(iri, 'qe:hasTestCoverage', ctx.testedMods.has(n.id) ? 'true' : 'false', g);
   }
@@ -326,6 +331,7 @@ function mapOtherNode(ds, n, iri, ctx) {
     ds.addQuad(iri, 'rdf:type', 'qe:DataCollection', g);
     if (n.isFinancial) ds.addQuad(iri, 'rdf:type', 'qe:FinancialCollection', g);
     else if (n.isSensitive) ds.addQuad(iri, 'rdf:type', 'qe:SensitiveCollection', g);
+    if (n.isSqlTable) ds.addQuad(iri, 'qe:isSqlTable', 'true', g);
     if (n.publicWrite) ds.addQuad(iri, 'qe:guardedByPublicWriteRule', 'true', g);
     if (n.ruleFile) ds.addQuad(iri, 'qe:sourceFile', n.ruleFile, g);
     if (n.ruleLine) ds.addQuad(iri, 'qe:sourceLine', String(n.ruleLine), g);
@@ -357,7 +363,7 @@ const EDGE_PRED = {
   GUARDS_COLLECTION: 'qe:guardsCollection', VALIDATES_INPUT: 'qe:validatesInput', DOCUMENTS: 'qe:documents', PACKAGE_DEPENDS_ON: 'qe:dependsOnPackage',
 };
 
-function mapGraphToABox(dataset, graph) {
+function mapGraphToABox(dataset, graph, profile = {}) {
   const nodes = graph?.nodes || [];
   const edges = graph?.edges || [];
   const iriMap = new Map();
@@ -367,6 +373,7 @@ function mapGraphToABox(dataset, graph) {
     cyclePkgs: new Set((graph?.packageCycles || []).flat()),
     modByFile: new Map(nodes.filter((n) => n.type === 'module').map((n) => [n.file, n])),
     colByName: new Map(nodes.filter((n) => n.type === 'collection').map((n) => [n.name || n.label, n])),
+    treatScriptsAsLibrary: Boolean(profile.treatScriptsAsLibrary),
   };
   for (const n of nodes) {
     const iri = toProjectIri(n.id);
@@ -383,7 +390,10 @@ function mapGraphToABox(dataset, graph) {
     if (e.type === 'WRITES_COLLECTION') {
       const wIri = toProjectIri(`write:${++wIdx}:${e.file || ''}:${e.line || 0}:${e.to}`);
       dataset.addQuad(wIri, 'rdf:type', 'qe:DatabaseWrite', NAMED_GRAPHS.ABOX);
-      dataset.addQuad(wIri, 'rdf:type', (e.atomic || e.inServerCode) ? 'qe:AtomicTransactionWrite' : 'qe:NonAtomicWrite', NAMED_GRAPHS.ABOX);
+      const writeClass = e.atomic
+        ? 'qe:AtomicTransactionWrite'
+        : (e.inServerCode ? 'qe:UnbatchedServerWrite' : 'qe:NonAtomicWrite');
+      dataset.addQuad(wIri, 'rdf:type', writeClass, NAMED_GRAPHS.ABOX);
       dataset.addQuad(wIri, 'qe:targetsCollection', toIri, NAMED_GRAPHS.ABOX);
       dataset.addQuad(wIri, 'qe:performedBy', fromIri, NAMED_GRAPHS.ABOX);
       dataset.addQuad(wIri, 'qe:sourceFile', e.file || '', NAMED_GRAPHS.ABOX);
@@ -400,10 +410,10 @@ export function buildAndReasonOntology(graph, { root, ontoDir = null, profile = 
   const tbox = loadCoreTBox();
   const allCustom = [...loadCustomAxioms(ontoDir), ...customAxioms];
   populateTBox(dataset, tbox, allCustom);
-  mapGraphToABox(dataset, graph);
+  mapGraphToABox(dataset, graph, profile);
   const tboxStats = { classes: (tbox.classes || []).length, properties: (tbox.properties || []).length, disjointPairs: (tbox.disjointWith || []).length, restrictions: (tbox.propertyRestrictions || []).length, customAxioms: allCustom.length, triples: dataset.quads([NAMED_GRAPHS.TBOX]).length };
   const aboxStats = { triples: dataset.quads([NAMED_GRAPHS.ABOX]).length, nodes: (graph?.nodes || []).length, edges: (graph?.edges || []).length, root: root || graph?.root || '' };
-  const reasoningStats = runOwlReasoning(dataset);
   const semanticDrift = runEbrAlignment(graph, dataset, { threshold: profile.ebrThreshold ?? 0.38 });
+  const reasoningStats = runOwlReasoning(dataset);
   return { dataset, tboxStats, aboxStats, reasoningStats, inferredTriples: reasoningStats.inferredTriples, semanticDrift };
 }

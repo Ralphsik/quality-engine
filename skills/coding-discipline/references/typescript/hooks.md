@@ -7,7 +7,7 @@ paths:
 ---
 # TypeScript/JavaScript Hooks
 
-> This file extends [common/hooks.md](../common/hooks.md) with TypeScript/JavaScript specific content.
+> This file extends [common/development-workflow.md](../common/development-workflow.md) with TypeScript/JavaScript specific automation guidance.
 
 ## PostToolUse Hooks
 

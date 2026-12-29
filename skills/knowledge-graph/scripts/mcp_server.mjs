@@ -10,10 +10,10 @@ import {
   findShortestPath,
   queryGraph,
 } from './graph_builder.mjs';
-import { buildAndReasonOntology, modifyOntologyAxiom, runEbrAlignment } from './ontology_engine.mjs';
+import { modifyOntologyAxiom, runEbrAlignment } from './ontology_engine.mjs';
+import { assertRealpathWithinRoot } from './path_guard.mjs';
 import { ensureKnowledgeBase } from './qe_knowledge.mjs';
 import { RdfDataset, readProvenance } from './rdf_store.mjs';
-import { verifyAndPersistOntology } from './shacl_repair_engine.mjs';
 
 const SERVER_INFO = { name: 'quality-engine-knowledge-graph', version: '2.1.0' };
 const PROTOCOL_VERSION = '2024-11-05';
@@ -141,42 +141,19 @@ function isPlainObject(val) {
 
 function resolveRoot(args, defaultRoot) {
   const base = path.resolve(defaultRoot);
-  const resolved = args?.root ? path.resolve(base, String(args.root)) : base;
-  const rel = path.relative(base, resolved);
-  if (rel.startsWith('..') || path.isAbsolute(rel)) {
-    throw new Error(`Path traversal rejected: root "${args.root}" escapes allowed root "${base}"`);
-  }
-  if (fs.existsSync(base) && fs.existsSync(resolved)) {
-    const realRel = path.relative(fs.realpathSync(base), fs.realpathSync(resolved));
-    if (realRel.startsWith('..') || path.isAbsolute(realRel)) {
-      throw new Error(`Symlink escape rejected: root "${args.root}" resolves outside "${base}"`);
-    }
-  }
-  return resolved;
+  if (!args?.root) return base;
+  return assertRealpathWithinRoot(base, String(args.root), { allowEqual: true, label: 'root' });
 }
 
-function readProfile(targetRoot) {
-  const p = path.join(targetRoot, '.quality-engine.json');
-  if (!fs.existsSync(p)) return {};
-  try {
-    const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
-    return isPlainObject(parsed) ? parsed : {};
-  } catch (err) {
-    process.stderr.write(`[mcp_server] Failed to parse .quality-engine.json: ${err.message}\n`);
-    return {};
-  }
+function clampInt(val, fallback, min = 1, max = 500) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.trunc(n)));
 }
 
 function rerunOntology(targetRoot, args) {
-  const kb = ensureKnowledgeBase(targetRoot, { force: Boolean(args.force) });
-  const profile = readProfile(targetRoot);
-  const ontoRes = buildAndReasonOntology(kb.graph, { root: targetRoot, ontoDir: kb.paths.ontoDir, profile });
-  const strict = args.strictOntology ?? (profile.strictOntology === true);
-  return verifyAndPersistOntology(ontoRes, {
-    ontoDir: kb.paths.ontoDir,
-    hasRulesFile: Boolean(kb.graph.hasRulesFile),
-    strictOntology: strict,
-  });
+  const kb = ensureKnowledgeBase(targetRoot, { force: true, strictOntology: args.strictOntology });
+  return kb.ontologyReport;
 }
 
 const TOOL_HANDLERS = {
@@ -186,10 +163,10 @@ const TOOL_HANDLERS = {
       canonicalHash: kb.canonicalHash, graphSummary: kb.graphSummary, ontologyReport: kb.ontologyReport, firstLineBrief: kb.firstLineBrief, paths: kb.paths };
   },
   get_first_line_brief: (r, a) => ensureKnowledgeBase(r, { force: Boolean(a.force) }).firstLineBrief,
-  query_subgraph: (r, a) => queryGraph(ensureKnowledgeBase(r).graph, String(a.query || ''), { maxNodes: a.maxNodes || 15 }),
+  query_subgraph: (r, a) => queryGraph(ensureKnowledgeBase(r).graph, String(a.query || ''), { maxNodes: clampInt(a.maxNodes, 15, 1, 200) }),
   trace_path: (r, a) => findShortestPath(ensureKnowledgeBase(r).graph, String(a.from || ''), String(a.to || '')),
   explain_entity: (r, a) => explainEntity(ensureKnowledgeBase(r).graph, String(a.target || '')),
-  compute_blast_radius: (r, a) => computeBlastRadius(ensureKnowledgeBase(r).graph, Array.isArray(a.files) ? a.files : [], { maxDepth: a.maxDepth || 2 }),
+  compute_blast_radius: (r, a) => computeBlastRadius(ensureKnowledgeBase(r).graph, Array.isArray(a.files) ? a.files : [], { maxDepth: clampInt(a.maxDepth, 2, 1, 10) }),
   inspect_tbox_abox: (r) => {
     const kb = ensureKnowledgeBase(r);
     const rep = kb.ontologyReport || {};
@@ -230,7 +207,7 @@ const TOOL_HANDLERS = {
   },
   get_provenance_log: (r, a) => {
     const kb = ensureKnowledgeBase(r);
-    return { ontoDir: kb.paths.ontoDir, entries: readProvenance(kb.paths.ontoDir, Number(a.limit) || 50) };
+    return { ontoDir: kb.paths.ontoDir, entries: readProvenance(kb.paths.ontoDir, clampInt(a.limit, 50, 1, 1000)) };
   },
 };
 
@@ -296,8 +273,9 @@ function writeFrame(msg, framed) {
 }
 
 function tryExtractFrame(buf) {
-  const ascii = buf.toString('utf8', 0, Math.min(buf.length, 64));
-  if (/^content-length:/i.test(ascii.trimStart())) {
+  const headSlice = buf.toString('utf8', 0, Math.min(buf.length, 512));
+  const looksFramed = /^(?:content-length|content-type):/i.test(headSlice.trimStart());
+  if (looksFramed) {
     let sepIdx = buf.indexOf('\r\n\r\n');
     let sepLen = 4;
     if (sepIdx === -1) { sepIdx = buf.indexOf('\n\n'); sepLen = 2; }
@@ -323,35 +301,47 @@ function tryExtractFrame(buf) {
 
 function startStdioServer(defaultRoot) {
   let buffer = Buffer.alloc(0);
+  let lastFramed = false;
+  const dispatchRaw = (body, framed) => {
+    if (!body) return;
+    let req;
+    try {
+      req = JSON.parse(body);
+    } catch (err) {
+      writeFrame({ jsonrpc: '2.0', id: null, error: { code: -32700, message: `Parse error: ${err.message}` } }, framed);
+      return;
+    }
+    const res = handleMcpRequest(req, { root: defaultRoot });
+    if (res !== null) writeFrame(res, framed);
+  };
   const processBuffer = () => {
     while (buffer.length > 0) {
       const frame = tryExtractFrame(buffer);
       if (!frame) break;
+      lastFramed = Boolean(frame.framed);
       buffer = frame.rest;
       if (frame.error) {
         writeFrame({ jsonrpc: '2.0', id: null, error: { code: -32700, message: frame.error } }, frame.framed);
         continue;
       }
-      if (!frame.body) continue;
-      let req;
-      try {
-        req = JSON.parse(frame.body);
-      } catch (err) {
-        writeFrame({ jsonrpc: '2.0', id: null, error: { code: -32700, message: `Parse error: ${err.message}` } }, frame.framed);
-        continue;
-      }
-      const res = handleMcpRequest(req, { root: defaultRoot });
-      if (res !== null) writeFrame(res, frame.framed);
+      dispatchRaw(frame.body, frame.framed);
     }
   };
   process.stdin.on('data', (chunk) => {
     if (buffer.length + chunk.length > MAX_BUFFER_BYTES) {
       buffer = Buffer.alloc(0);
-      writeFrame({ jsonrpc: '2.0', id: null, error: { code: -32700, message: `Stdin buffer exceeds maximum size (${MAX_BUFFER_BYTES} bytes)` } }, false);
+      writeFrame({ jsonrpc: '2.0', id: null, error: { code: -32700, message: `Stdin buffer exceeds maximum size (${MAX_BUFFER_BYTES} bytes)` } }, lastFramed);
       return;
     }
     buffer = Buffer.concat([buffer, chunk]);
     processBuffer();
+  });
+  process.stdin.on('end', () => {
+    const trailing = buffer.toString('utf8').trim();
+    buffer = Buffer.alloc(0);
+    if (trailing && !/^(?:content-length|content-type):/i.test(trailing)) {
+      dispatchRaw(trailing, false);
+    }
   });
 }
 

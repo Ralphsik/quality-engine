@@ -147,12 +147,22 @@ function makeLabeler(workspaces, extras) {
 
 function detectEntries(root, workspaces, fileSet) {
   const found = new Set();
-  const add = (p) => { if (fileSet.has(path.posix.normalize(p))) found.add(path.posix.normalize(p)); };
-  for (const { dir, pkg } of workspaces) {
-    if (typeof pkg.main === 'string' && !pkg.exports) add(path.posix.join(dir, pkg.main));
-    for (const name of ENTRY_NAMES) for (const ext of ENTRY_EXTS) add(`${dir}/${name}${ext}`);
-    const html = readText(path.join(root, dir, 'index.html')) || '';
-    for (const m of html.matchAll(/<script[^>]+src=["']\/?([^"']+)["']/g)) add(path.posix.join(dir, m[1]));
+  const add = (p) => {
+    const norm = path.posix.normalize(String(p || '').replace(/^\.\//, ''));
+    if (fileSet.has(norm)) found.add(norm);
+  };
+  const targets = workspaces.length > 0
+    ? workspaces
+    : [{ dir: '.', pkg: readJson(path.join(root, 'package.json')) || {} }];
+  for (const { dir, pkg } of targets) {
+    const joinDir = (sub) => (dir === '.' ? sub : path.posix.join(dir, sub));
+    if (typeof pkg.main === 'string' && !pkg.exports) add(joinDir(pkg.main));
+    if (typeof pkg.module === 'string' && !pkg.exports) add(joinDir(pkg.module));
+    if (typeof pkg.bin === 'string') add(joinDir(pkg.bin));
+    else if (pkg.bin && typeof pkg.bin === 'object') for (const v of Object.values(pkg.bin)) if (typeof v === 'string') add(joinDir(v));
+    for (const name of ENTRY_NAMES) for (const ext of ENTRY_EXTS) add(joinDir(`${name}${ext}`));
+    const html = readText(path.join(root, dir === '.' ? '' : dir, 'index.html')) || '';
+    for (const m of html.matchAll(/<script[^>]+src=["']\/?([^"']+)["']/g)) add(joinDir(m[1]));
   }
   return found;
 }

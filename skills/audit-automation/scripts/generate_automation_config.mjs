@@ -7,8 +7,11 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { assertRealpathWithinRoot } from '../../knowledge-graph/scripts/path_guard.mjs';
 
 const SAFE_REF_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
+const SAFE_TZ_RE = /^[A-Za-z0-9_/+.-]{1,64}$/;
+const SAFE_CRON_RE = /^[\d*,/-]+(\s+[\d*,/-]+){4}$/;
 
 function getArg(args, flag, fallback) {
   const exact = args.find((a) => a.startsWith(`${flag}=`));
@@ -36,14 +39,20 @@ function buildGithubActions(root, ref, includeCustomTests) {
     throw new Error(`Invalid --ref value: "${ref}"`);
   }
   const customFlag = includeCustomTests ? ' --run-custom-tests' : '';
+  const customWarn = includeCustomTests
+    ? '# Note: --run-custom-tests executes repo-defined customTests; never combine with pull_request_target or privileged secrets.\n'
+    : '';
   return {
-    outFile: path.join(root, '.github/workflows/quality-engine-gate.yml'),
-    content: `name: Quality Engine Gate
+    outFile: assertRealpathWithinRoot(root, '.github/workflows/quality-engine-gate.yml', { label: 'workflow' }),
+    content: `${customWarn}name: Quality Engine Gate
 
 on:
   pull_request:
   push:
     branches: [main]
+
+permissions:
+  contents: read
 
 jobs:
   quick-gate:
@@ -55,10 +64,26 @@ jobs:
           node-version: '22'
       - name: Run Quality Engine Quick Gate
         run: |
-          git clone --depth 1 --branch ${ref} https://github.com/Ralphsik/quality-engine.git "$RUNNER_TEMP/quality-engine"
+          mkdir -p "$RUNNER_TEMP/quality-engine"
+          git -C "$RUNNER_TEMP/quality-engine" init -q
+          git -C "$RUNNER_TEMP/quality-engine" fetch --depth 1 https://github.com/Ralphsik/quality-engine.git "${ref}"
+          git -C "$RUNNER_TEMP/quality-engine" checkout -q FETCH_HEAD
           node "$RUNNER_TEMP/quality-engine/skills/audit-automation/scripts/quick_gate.mjs" .${customFlag} --json
 `,
   };
+}
+
+function buildHookResolver(relScriptPath) {
+  return `SCRIPT_PATH=""
+for candidate in \\
+  "\${HOME}/.gemini/config/plugins/quality-engine/skills/${relScriptPath}" \\
+  "\${HOME}/.claude/skills/${relScriptPath}" \\
+  "\${HOME}/.agents/skills/${relScriptPath}"; do
+  if [ -f "\$candidate" ]; then
+    SCRIPT_PATH="\$candidate"
+    break
+  fi
+done`;
 }
 
 function buildGitHook(root, target, includeCustomTests) {
@@ -69,9 +94,11 @@ function buildGitHook(root, target, includeCustomTests) {
       executable: true,
       content: `#!/usr/bin/env bash
 set -euo pipefail
-GATE_SCRIPT="\${HOME}/.gemini/config/plugins/quality-engine/skills/audit-automation/scripts/quick_gate.mjs"
-if [ -f "\$GATE_SCRIPT" ]; then
-  node "\$GATE_SCRIPT" .${includeCustomTests ? ' --run-custom-tests' : ''}
+${buildHookResolver('audit-automation/scripts/quick_gate.mjs')}
+if [ -n "\$SCRIPT_PATH" ]; then
+  node "\$SCRIPT_PATH" .${includeCustomTests ? ' --run-custom-tests' : ''}
+else
+  echo "⚠️  Quality Engine quick_gate.mjs not found in ~/.gemini, ~/.claude, or ~/.agents; skipping pre-push gate." >&2
 fi
 `,
     };
@@ -81,23 +108,31 @@ fi
     executable: true,
     content: `#!/usr/bin/env bash
 set -euo pipefail
-QE_KNOWLEDGE="\${HOME}/.gemini/config/plugins/quality-engine/skills/knowledge-graph/scripts/qe_knowledge.mjs"
-if [ -f "\$QE_KNOWLEDGE" ]; then
-  node "\$QE_KNOWLEDGE" ensure --root . --brief
+${buildHookResolver('knowledge-graph/scripts/qe_knowledge.mjs')}
+if [ -n "\$SCRIPT_PATH" ]; then
+  node "\$SCRIPT_PATH" ensure --root . --brief
+else
+  echo "⚠️  Quality Engine qe_knowledge.mjs not found in ~/.gemini, ~/.claude, or ~/.agents; skipping post-commit refresh." >&2
 fi
 `,
   };
 }
 
 function buildAntigravityCron(root, cronExpr, tz) {
-  const slug = path.basename(root).toLowerCase().replace(/[^a-z0-9-]+/g, '-');
+  if (!SAFE_CRON_RE.test(cronExpr.trim())) {
+    throw new Error(`Invalid --cron expression: "${cronExpr}" (expected 5 whitespace-separated cron fields)`);
+  }
+  if (!SAFE_TZ_RE.test(tz.trim())) {
+    throw new Error(`Invalid --tz value: "${tz}"`);
+  }
+  const slug = path.basename(root).toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '') || 'project';
   return {
     outFile: path.join(os.homedir(), `.gemini/config/sidecars/quality-audit-${slug}/sidecar.json`),
     content: JSON.stringify(
       {
         builtin: 'schedule',
         args: [
-          `CRON_TZ=${tz} ${cronExpr}`,
+          `CRON_TZ=${tz.trim()} ${cronExpr.trim()}`,
           'agentapi',
           'new-conversation',
           '--',

@@ -2,9 +2,9 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
-export const SOURCE_FILE = /\.(js|jsx|ts|tsx|mjs|cjs)$/;
+export const SOURCE_FILE = /\.(js|jsx|ts|tsx|mjs|cjs|mts|cts)$/;
 export const EXCLUDED_DIR = /(^|\/)(node_modules|android|ios|graphify-out|dist|build|coverage|\.next|\.nuxt|\.svelte-kit)\//;
 export const TEST_FILE = /(^|\/)(__tests__|e2e|tests)\/|\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)((jest|vitest|test)[.-]setup|setupTests)\.[cm]?[jt]sx?$/;
 
@@ -103,7 +103,13 @@ export function formatNumber(n) {
   return n.toLocaleString('en-US');
 }
 
-/** True when module is executed directly as CLI entrypoint. */
+/** True when module is executed directly as CLI entrypoint (symlink-safe). */
 export function isMain(importMetaUrl) {
-  return Boolean(process.argv[1]) && importMetaUrl === pathToFileURL(path.resolve(process.argv[1])).href;
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(importMetaUrl));
+  } catch (err) {
+    void err;
+    return importMetaUrl === pathToFileURL(path.resolve(process.argv[1])).href;
+  }
 }

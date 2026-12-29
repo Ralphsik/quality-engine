@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { atomicWriteFileSync } from './path_guard.mjs';
 import { NAMED_GRAPHS, appendProvenance } from './rdf_store.mjs';
 import { runOwlReasoning } from './ontology_engine.mjs';
 
@@ -126,7 +127,7 @@ function evaluateCheck(idx, shape, focusNode, check, hasRulesFile) {
   if (check.kind === 'forbiddenType' && types.has(check.class)) {
     return { path: 'rdf:type', value: check.class, justification: [getJustification(idx, focusNode, 'rdf:type', check.class)] };
   }
-  if (check.kind === 'requirePropertyWhenHasRules' && hasRulesFile && !props.get(check.property)?.size) {
+  if (check.kind === 'requirePropertyWhenHasRules' && hasRulesFile && !props.get('qe:isSqlTable')?.has('true') && !props.get(check.property)?.size) {
     return { path: check.property, value: null, justification: [`missing ${check.property} on ${focusNode}`] };
   }
   if (check.kind === 'propertyNotEquals' && props.get(check.property)?.has(check.value)) {
@@ -230,6 +231,7 @@ function buildCandidatesForShape(dataset, shapesDoc, opts, f, simCtx) {
     'qe:InjectionSafetyShape': { action: `Replace raw HTML/SQL sink in ${f.label} with parameterized queries and sanitized/text-only rendering`, mutate: (s) => { s.removeQuad(subj, 'qe:hasUnsanitizedXssSink', 'true', NAMED_GRAPHS.ABOX); s.removeQuad(subj, 'qe:hasUnsafeSqlConcat', 'true', NAMED_GRAPHS.ABOX); s.addQuad(subj, 'qe:hasUnsanitizedXssSink', 'false', NAMED_GRAPHS.ABOX); s.addQuad(subj, 'qe:hasUnsafeSqlConcat', 'false', NAMED_GRAPHS.ABOX); } },
     'qe:UploadValidationShape': { action: `Add MIME/magic-byte allowlist, max size cap, and safe filename generation to upload handler ${f.label}`, mutate: (s) => { s.removeQuad(subj, 'qe:hasUploadValidation', 'false', NAMED_GRAPHS.ABOX); s.addQuad(subj, 'qe:hasUploadValidation', 'true', NAMED_GRAPHS.ABOX); } },
     'qe:PromptInjectionGuardShape': { action: `Add system-instruction separation, output schema validation, and server-side RBAC guards to AI module ${f.label}`, mutate: (s) => { s.removeQuad(subj, 'qe:hasPromptBoundaryGuard', 'false', NAMED_GRAPHS.ABOX); s.addQuad(subj, 'qe:hasPromptBoundaryGuard', 'true', NAMED_GRAPHS.ABOX); } },
+    'qe:ServerFinancialAtomicityShape': { action: `Wrap server-side financial write at ${f.file || f.label}:${f.line} in a database transaction (runTransaction / BEGIN...COMMIT) to prevent TOCTOU races`, mutate: (s) => { s.removeQuad(subj, 'rdf:type', 'qe:UnbatchedServerWrite', NAMED_GRAPHS.ABOX); s.addQuad(subj, 'rdf:type', 'qe:AtomicTransactionWrite', NAMED_GRAPHS.ABOX); } },
   };
   const entry = simpleMap[f.shapeId];
   if (!entry) return [];
@@ -240,11 +242,16 @@ function buildCandidatesForShape(dataset, shapesDoc, opts, f, simCtx) {
 
 function generateRepairs(dataset, shapesDoc, opts, owlConsistency, shacl) {
   const seen = new Set();
+  const seenWork = new Set();
   const repairs = [];
   const simCtx = { remaining: MAX_REPAIR_SIMULATIONS, baseClashes: owlConsistency.clashes.length, allowSim: true };
   const pushItems = (items, allowSim) => {
     simCtx.allowSim = allowSim;
     for (const item of items) {
+      const subj = item.focusNode || item.subject || '';
+      const workKey = `${subj}\0${item.shapeId || (item.classes || []).join(',')}`;
+      if (seenWork.has(workKey)) continue;
+      seenWork.add(workKey);
       for (const r of buildCandidatesForShape(dataset, shapesDoc, opts, item, simCtx)) {
         const key = `${r.focusNode}\0${r.action}`;
         if (seen.has(key)) continue;
@@ -254,7 +261,7 @@ function generateRepairs(dataset, shapesDoc, opts, owlConsistency, shacl) {
     }
   };
   pushItems([...owlConsistency.clashes, ...shacl.violations], true);
-  pushItems(shacl.warnings, false);
+  pushItems(shacl.warnings, Boolean(opts.strictOntology) || simCtx.remaining > 0);
   const sevRank = (s) => (s === 'OWL_CLASH' ? 0 : s === 'sh:Violation' ? 1 : 2);
   repairs.sort((a, b) => a.guardCost - b.guardCost || Number(b.verifiedConsistent) - Number(a.verifiedConsistent) || sevRank(a.severity) - sevRank(b.severity));
   return repairs;
@@ -321,13 +328,13 @@ export function verifyAndPersistOntology(ontologyResult, { ontoDir, hasRulesFile
     reasoningStats: { iterations: reasoningStats.iterations, converged: reasoningStats.converged, inferredCount: reasoningStats.inferredCount, ruleHits: reasoningStats.ruleHits },
     tboxStats, aboxStats, semanticDrift, paths,
   };
-  fs.writeFileSync(paths.ontologyTtl, dataset.toTurtle([NAMED_GRAPHS.TBOX, NAMED_GRAPHS.ABOX, NAMED_GRAPHS.INFERRED]), 'utf8');
-  fs.writeFileSync(paths.ontologyJsonLd, `${JSON.stringify(dataset.toJsonLdDataset(), null, 2)}\n`, 'utf8');
-  fs.writeFileSync(paths.shapesTtl, dataset.toTurtle([NAMED_GRAPHS.SHAPES]), 'utf8');
-  fs.writeFileSync(paths.canonicalNq, canonicalNQuads, 'utf8');
-  fs.writeFileSync(paths.canonicalSha256, `${canonicalHash}\n`, 'utf8');
-  fs.writeFileSync(paths.reasoningReport, `${JSON.stringify(report, null, 2)}\n`, 'utf8');
-  fs.writeFileSync(paths.ontoReport, renderOntoReport(report), 'utf8');
+  atomicWriteFileSync(paths.ontologyTtl, dataset.toTurtle([NAMED_GRAPHS.TBOX, NAMED_GRAPHS.ABOX, NAMED_GRAPHS.INFERRED]), 'utf8');
+  atomicWriteFileSync(paths.ontologyJsonLd, `${JSON.stringify(dataset.toJsonLdDataset(), null, 2)}\n`, 'utf8');
+  atomicWriteFileSync(paths.shapesTtl, dataset.toTurtle([NAMED_GRAPHS.SHAPES]), 'utf8');
+  atomicWriteFileSync(paths.canonicalNq, canonicalNQuads, 'utf8');
+  atomicWriteFileSync(paths.canonicalSha256, `${canonicalHash}\n`, 'utf8');
+  atomicWriteFileSync(paths.reasoningReport, `${JSON.stringify(report, null, 2)}\n`, 'utf8');
+  atomicWriteFileSync(paths.ontoReport, renderOntoReport(report), 'utf8');
   appendProvenance(ontoDir, {
     agent: 'ontosphere', activity: 'verifyAndPersistOntology', canonicalHash, quadCount,
     ok, owlConsistent: owlConsistency.consistent, violations: shacl.violations.length, warnings: shacl.warnings.length,

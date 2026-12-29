@@ -20,8 +20,9 @@
     { "id": "qe:SecurityRule", "label": "Security Rule", "comment": "Declarative access-control rule guarding a data collection." },
     { "id": "qe:DatabaseWrite", "label": "Database Write", "comment": "Write mutation edge targeting a persistent collection." },
     { "id": "qe:FinancialMutation", "label": "Financial Mutation", "subClassOf": ["qe:DatabaseWrite"], "comment": "Database write inferred to target a FinancialCollection." },
-    { "id": "qe:AtomicTransactionWrite", "label": "Atomic Transaction Write", "subClassOf": ["qe:DatabaseWrite"], "comment": "Write executed inside an atomic transaction or trusted server code." },
+    { "id": "qe:AtomicTransactionWrite", "label": "Atomic Transaction Write", "subClassOf": ["qe:DatabaseWrite"], "comment": "Write executed inside an atomic transaction." },
     { "id": "qe:NonAtomicWrite", "label": "Non-Atomic Write", "subClassOf": ["qe:DatabaseWrite"], "comment": "Client-side write executed outside an atomic transaction." },
+    { "id": "qe:UnbatchedServerWrite", "label": "Unbatched Server Write", "subClassOf": ["qe:DatabaseWrite"], "comment": "Server-side write executed outside an explicit atomic transaction." },
     { "id": "qe:SchemaValidator", "label": "Schema Validator", "comment": "Runtime input schema validation guard (Zod, Joi, Yup, Ajv)." },
     { "id": "qe:AuthGuard", "label": "Auth Guard", "comment": "Authentication, role check, or webhook signature guard." },
     { "id": "qe:RealtimeSubscription", "label": "Realtime Subscription", "comment": "Realtime listener, interval, or event subscription." },
@@ -71,7 +72,8 @@
     "qe:hasUnsanitizedXssSink",
     "qe:hasUnsafeSqlConcat",
     "qe:hasUploadValidation",
-    "qe:hasPromptBoundaryGuard"
+    "qe:hasPromptBoundaryGuard",
+    "qe:isSqlTable"
   ],
   "disjointWith": [
     ["qe:SensitiveCollection", "qe:PublicWritableCollection"],

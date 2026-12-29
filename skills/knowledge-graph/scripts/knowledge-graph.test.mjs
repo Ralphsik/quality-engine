@@ -475,3 +475,161 @@ test('quick_gate.mjs flags client-exposed secret env vars in code/env files but 
   assert.ok(leaked.json.checks.secretScan.hits.includes('src/config.js'));
   assert.equal(leaked.json.checks.secretScan.hits.includes('README.md'), false);
 });
+
+test('P0-1..P0-5: symlink isMain, schemaVersion cache invalidation, symlink write/read guards, lens scoping, and OWL clashes in blast-radius', () => {
+  const tmpRoot = createFixtureRepo({ fixed: false });
+
+  // P0-1: Symlinked AST CLI executes cleanly (non-empty stdout)
+  const symDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qe-sym-bin-'));
+  tempDirs.push(symDir);
+  const symInv = path.join(symDir, 'inventory.mjs');
+  fs.symlinkSync(path.join(REPO_ROOT, 'skills/app-audit/scripts/ast/inventory.mjs'), symInv);
+  const invOut = execFileSync(process.execPath, [symInv, '--root', tmpRoot], { encoding: 'utf8' });
+  assert.match(invOut, /Repository Inventory/);
+
+  // P0-2: Stale v2.0.0 manifest/graph invalidates cache automatically without --force
+  const kb1 = ensureKnowledgeBase(tmpRoot);
+  assert.equal(kb1.cacheStatus, 'CREATED');
+  const manifestPath = path.join(tmpRoot, 'graphify-out/manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  manifest.schemaVersion = '2.0.0';
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+  const kbUpgrade = ensureKnowledgeBase(tmpRoot);
+  assert.notEqual(kbUpgrade.cacheStatus, 'CACHE_HIT');
+
+  // P0-3: Symlink escape on knowledgeDir and MCP non-existent child under symlink
+  const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qe-outside-'));
+  tempDirs.push(outsideDir);
+  fs.writeFileSync(path.join(outsideDir, 'host_secret.txt'), 'TOP_SECRET_HOST_DATA\n');
+  fs.symlinkSync(outsideDir, path.join(tmpRoot, 'escape_link'));
+  fs.symlinkSync(path.join(outsideDir, 'host_secret.txt'), path.join(tmpRoot, 'src/leak_link.js'));
+
+  const mcpEsc = handleMcpRequest({
+    jsonrpc: '2.0', id: 50, method: 'tools/call',
+    params: { name: 'ensure_knowledge_base', arguments: { root: 'escape_link/new_subdir' } },
+  }, { root: tmpRoot });
+  assert.equal(mcpEsc.result.isError, true);
+  assert.match(mcpEsc.result.content[0].text, /Symlink escape rejected/i);
+  assert.equal(fs.existsSync(path.join(outsideDir, 'new_subdir')), false);
+
+  // Tracked/untracked symlink file is never indexed
+  const kbWithSym = ensureKnowledgeBase(tmpRoot, { force: true });
+  assert.equal(kbWithSym.graph.nodes.some((n) => n.file === 'src/leak_link.js'), false);
+
+  fs.writeFileSync(path.join(tmpRoot, '.quality-engine.json'), JSON.stringify({ knowledgeDir: 'escape_link/out' }));
+  assert.throws(() => ensureKnowledgeBase(tmpRoot), /Symlink escape rejected|Invalid knowledgeDir/i);
+  fs.rmSync(path.join(tmpRoot, '.quality-engine.json'));
+
+  // P0-4: Lens scoping does not dump unrelated modules into cloud-cost-perf
+  const cloudLens = getLensContext(tmpRoot, 'cloud-cost-perf');
+  assert.equal(cloudLens.priorityFiles.some((p) => p.file === 'src/wallet.js'), false);
+
+  // P0-5: computeGitBlastRadius emits owlConsistent & owlClashes
+  const br = computeGitBlastRadius(tmpRoot, { files: ['src/wallet.js'] });
+  assert.equal(br.owlConsistent, false);
+  assert.ok(Array.isArray(br.owlClashes) && br.owlClashes.length >= 1);
+  assert.ok(Array.isArray(br.allShaclViolations) && br.allShaclViolations.length >= 2);
+});
+
+test('P0-6 & P1: security_signals precision (JSON-LD, static SQL, inner quotes, Vue, inline comments, Spring/Go) + RDF escaping + polyglot', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qe-p06-'));
+  tempDirs.push(dir);
+  fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'api'), { recursive: true });
+
+  // Safe idioms that MUST NOT trigger violations/warnings
+  fs.writeFileSync(path.join(dir, 'src/Seo.jsx'), 'export const Seo = ({ d }) => <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(d).replace(/</g, "\\\\u003c") }} />;\n');
+  fs.writeFileSync(path.join(dir, 'api/static_sql.js'), 'export const getU = (db, id) => db.query("SELECT id FROM users " + "WHERE id = ?", [id]);\n');
+  fs.writeFileSync(path.join(dir, 'api/Upload.java'), 'public class Upload { void up(MultipartFile f) { if (!f.getContentType().equals("image/png") || f.getSize() > 1000) throw new RuntimeException(); } }\n');
+  fs.writeFileSync(path.join(dir, 'api/Latest.java'), 'public class Latest { int ok() { return 1; } }\n');
+  fs.writeFileSync(path.join(dir, 'api/upload.go'), 'package api\nimport (\n  "net/http"\n)\nfunc up(w http.ResponseWriter, r *http.Request) { r.Body = http.MaxBytesReader(w, r.Body, 1024); _, h, _ := r.FormFile("f"); _ = h.Header.Get("Content-Type") }\n');
+  fs.writeFileSync(path.join(dir, 'api/notes.py'), 'def help_text():\n    return "Please update wallets documentation"\n');
+
+  const safeKb = ensureKnowledgeBase(dir);
+  assert.equal(safeKb.ok, true, `Unexpected violations: ${JSON.stringify(safeKb.ontologyReport.shacl.violations)}`);
+  assert.equal(safeKb.ontologyReport.shacl.violations.length, 0);
+  assert.equal(safeKb.ontologyReport.shacl.warnings.length, 0);
+  assert.equal(safeKb.graph.nodes.find((n) => n.file === 'api/Latest.java')?.kind !== 'test', true);
+  assert.equal(safeKb.graph.nodes.some((n) => n.type === 'collection' && n.name === 'wallets'), false);
+
+  // Real vulnerabilities that MUST trigger InjectionSafetyShape
+  fs.writeFileSync(path.join(dir, 'src/Card.vue'), '<template><div v-html="userBio"></div></template>\n');
+  fs.writeFileSync(path.join(dir, 'src/comment_bypass.js'), 'export function setBio(el, x) { el.innerHTML = x; // TODO: DOMPurify\n}\n');
+  fs.writeFileSync(path.join(dir, 'api/inner_quote_sqli.js'), 'export const q = (db, uid) => db.query("SELECT * FROM users WHERE role = \'admin\' AND id = " + uid);\n');
+  fs.writeFileSync(path.join(dir, 'api/inner_quote_sqli.py'), 'def q(cur, uid):\n    cur.execute(f"SELECT * FROM users WHERE role = \'admin\' AND id = {uid}")\n');
+
+  const badKb = ensureKnowledgeBase(dir);
+  assert.equal(badKb.ok, false);
+  const violFiles = new Set(badKb.ontologyReport.shacl.violations.map((v) => v.file));
+  assert.ok(violFiles.has('src/Card.vue'));
+  assert.ok(violFiles.has('src/comment_bypass.js'));
+  assert.ok(violFiles.has('api/inner_quote_sqli.js'));
+  assert.ok(violFiles.has('api/inner_quote_sqli.py'));
+
+  // RDF newline injection prevention & JSON-LD unescape
+  const ds = new RdfDataset();
+  ds.addQuad('proj:a', 'qe:label', '"safe\n<https://evil.example/s> <https://evil.example/p> <https://evil.example/o> ."', NAMED_GRAPHS.ABOX);
+  ds.addQuad('proj:b', 'qe:label', '"say \\"hi\\""', NAMED_GRAPHS.ABOX);
+  const canon = ds.canonicalizeGraph();
+  assert.equal(canon.canonicalNQuads.trim().split('\n').length, 2);
+  const jsonLd = ds.toJsonLdDataset();
+  const abox = jsonLd['@graph'].find((g) => g['@id'] === NAMED_GRAPHS.ABOX)['@graph'];
+  const nodeB = abox.find((n) => n['@id'] === 'proj:b');
+  assert.equal(nodeB['qe:label'], 'say "hi"');
+});
+
+test('P0-7 & P1: quick_gate untracked/allowlist/word-boundary, generator hooks/CI, single-package import-graph, MCP framing, install.sh', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qe-p07-'));
+  tempDirs.push(dir);
+  fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'single-pkg', main: 'src/index.js' }));
+  fs.writeFileSync(path.join(dir, 'src/index.js'), 'import { helper } from "./helper.js";\nexport const id = "task-0123456789abcdef01234567";\nexport const run = () => helper();\n');
+  fs.writeFileSync(path.join(dir, 'src/helper.js'), 'export const helper = () => 42;\n');
+  fs.writeFileSync(path.join(dir, 'firebase-applet-config.json'), JSON.stringify({ apiKey: `${'AI'}za${'B'.repeat(35)}` }));
+  git(dir, ['init', '-q']);
+  git(dir, ['add', '-A']);
+  git(dir, ['commit', '-q', '-m', 'init']);
+
+  // Single-package import-graph auto-detects src/index.js (0 dead files)
+  const kb = ensureKnowledgeBase(dir);
+  assert.deepEqual(kb.graph.deadFiles, []);
+
+  // quick_gate ignores "task-..." and firebase-applet-config.json public key, catches untracked secret
+  const cleanGate = runNodeJson(QUICK_GATE_SCRIPT, ['.', '--json'], dir);
+  assert.equal(cleanGate.status, 0);
+  assert.equal(cleanGate.json.checks.secretScan.ok, true);
+
+  fs.writeFileSync(path.join(dir, 'src/untracked_secret.js'), `export const k = "${'sk'}_live_${'A'.repeat(24)}";\n`);
+  const untrackedGate = runNodeJson(QUICK_GATE_SCRIPT, ['.', '--json'], dir);
+  assert.notEqual(untrackedGate.status, 0);
+  assert.ok(untrackedGate.json.checks.secretScan.hits.includes('src/untracked_secret.js'));
+  fs.rmSync(path.join(dir, 'src/untracked_secret.js'));
+
+  // generate_automation_config outputs permissions, SHA-capable fetch, multi-runtime hooks, and rejects bad cron
+  const GEN_SCRIPT = path.join(REPO_ROOT, 'skills/audit-automation/scripts/generate_automation_config.mjs');
+  const ghOut = execFileSync(process.execPath, [GEN_SCRIPT, '--target', 'github-actions', '--ref', 'v2.1.0'], { encoding: 'utf8' });
+  assert.match(ghOut, /permissions:\s*\n\s*contents: read/);
+  assert.match(ghOut, /git -C .* fetch --depth 1/);
+  const hookOut = execFileSync(process.execPath, [GEN_SCRIPT, '--target', 'git-pre-push'], { encoding: 'utf8' });
+  assert.match(hookOut, /\.claude\/skills/);
+  assert.match(hookOut, /\.agents\/skills/);
+  assert.throws(() => execFileSync(process.execPath, [GEN_SCRIPT, '--target', 'antigravity-cron', '--cron', 'bad cron; rm -rf /'], { stdio: 'pipe' }));
+
+  // MCP framing: Content-Type before Content-Length + trailing newline-less EOF
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 77, method: 'ping' });
+  const framedInput = `Content-Type: application/vscode-jsonrpc; charset=utf-8\r\nContent-Length: ${Buffer.byteLength(body, 'utf8')}\r\n\r\n${body}`;
+  const framedOut = execFileSync(process.execPath, [MCP_SCRIPT, '--root', dir], { input: framedInput, encoding: 'utf8' });
+  assert.match(framedOut, /Content-Length:/);
+  assert.match(framedOut, /"id":77/);
+  const eofOut = execFileSync(process.execPath, [MCP_SCRIPT, '--root', dir], { input: JSON.stringify({ jsonrpc: '2.0', id: 78, method: 'ping' }), encoding: 'utf8' });
+  assert.match(eofOut, /"id":78/);
+
+  // install.sh scoped install & uninstall inside isolated HOME
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'qe-home-'));
+  tempDirs.push(fakeHome);
+  execFileSync('bash', [path.join(REPO_ROOT, 'install.sh'), '--claude'], { env: { ...process.env, HOME: fakeHome }, stdio: 'pipe' });
+  assert.equal(fs.lstatSync(path.join(fakeHome, '.claude/skills/app-audit')).isSymbolicLink(), true);
+  assert.equal(fs.existsSync(path.join(fakeHome, '.agents/skills/app-audit')), false);
+  execFileSync('bash', [path.join(REPO_ROOT, 'install.sh'), '--claude', '--uninstall'], { env: { ...process.env, HOME: fakeHome }, stdio: 'pipe' });
+  assert.equal(fs.existsSync(path.join(fakeHome, '.claude/skills/app-audit')), false);
+});

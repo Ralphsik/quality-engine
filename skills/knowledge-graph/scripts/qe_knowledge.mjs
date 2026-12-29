@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildOrUpdateGraph, computeBlastRadius, computeRepoFingerprint, explainEntity, findShortestPath, queryGraph } from './graph_builder.mjs';
 import { buildAndReasonOntology, modifyOntologyAxiom } from './ontology_engine.mjs';
+import { SCHEMA_VERSION, assertRealpathWithinRoot, atomicWriteFileSync, computeOntologyMetaDigest } from './path_guard.mjs';
 import { readProvenance } from './rdf_store.mjs';
 import { verifyAndPersistOntology } from './shacl_repair_engine.mjs';
 
@@ -16,14 +17,14 @@ const LENS_BRIEF_CHAR_CAP = 2400;
 const SAFE_GIT_REF_RE = /^[A-Za-z0-9][A-Za-z0-9._/~^@-]*$/;
 
 const LENS_SPECS = {
-  'security-rbac': { re: /auth|rbac|role|perm|rule|guard|token|hmac|secret|kyc|admin|security|session|uid|public|idor|otp|xss|sql|upload|prompt|llm|injection/i, kinds: ['service', 'entrypoint', 'route', 'config'], shapes: ['SensitiveCollectionGuardShape', 'BoundaryValidationShape', 'InjectionSafetyShape', 'UploadValidationShape', 'PromptInjectionGuardShape'], nodeTypes: ['security_rule', 'collection'] },
-  'financial-transactions': { re: /wallet|payment|transaction|payout|ledger|refund|billing|balance|escrow|money|price|amount|fee|transfer|credit|debit|promo|coupon|quantity|cart|checkout/i, kinds: ['service', 'entrypoint', 'shared'], shapes: ['FinancialAtomicityShape', 'SensitiveCollectionGuardShape'], nodeTypes: ['collection'] },
-  'cloud-cost-perf': { re: /listener|snapshot|interval|query|cache|batch|cron|function|trigger|worker|perf|cost|index|storage|cloud/i, kinds: ['service', 'hook', 'entrypoint', 'script'], shapes: ['RealtimeCleanupShape', 'PackageCycleShape'], nodeTypes: ['module', 'package'] },
-  'routes-navigation': { re: /route|nav|page|screen|layout|link|redirect|router|path|tab|menu|modal|deep/i, kinds: ['route', 'ui-component', 'entrypoint'], shapes: ['CleanArchitectureUIShape', 'BoundaryValidationShape'], nodeTypes: ['module', 'symbol'] },
-  'seo-legal-compliance': { re: /seo|meta|sitemap|robots|privacy|terms|legal|consent|gdpr|compliance|policy|cookie|head|og:|manifest|license/i, kinds: ['route', 'ui-component', 'config'], shapes: ['BoundaryValidationShape'], nodeTypes: ['doc_concept', 'module'] },
-  'ux-a11y-offline': { re: /a11y|aria|label|focus|keyboard|offline|service.?worker|error|loading|empty|toast|dialog|form|ux|accessib|i18n/i, kinds: ['ui-component', 'hook'], shapes: ['CleanArchitectureUIShape', 'RealtimeCleanupShape'], nodeTypes: ['module'] },
-  'architecture-shared-hygiene': { re: /shared|util|lib|core|index|helper|cycle|dead|dup|config|types|schema|model|architecture|contract/i, kinds: ['shared', 'config', 'script', 'service'], shapes: ['PackageCycleShape', 'CleanArchitectureUIShape', 'CriticalHubTestShape'], nodeTypes: ['package', 'module'] },
-  'mobile-release-readiness': { re: /mobile|android|ios|expo|capacitor|cordova|app\.json|plist|gradle|splash|icon|permission|push|notif|native|release|store/i, kinds: ['config', 'route', 'entrypoint', 'ui-component'], shapes: ['BoundaryValidationShape', 'RealtimeCleanupShape', 'CriticalHubTestShape'], nodeTypes: ['module', 'doc_concept'] },
+  'security-rbac': { re: /auth|rbac|role|perm|rule|guard|token|hmac|secret|kyc|admin|security|session|uid|public|idor|otp|xss|sql|upload|prompt|llm|injection/i, kinds: ['entrypoint', 'route'], shapes: ['SensitiveCollectionGuardShape', 'BoundaryValidationShape', 'InjectionSafetyShape', 'UploadValidationShape', 'PromptInjectionGuardShape'], nodeTypes: ['security_rule', 'collection'] },
+  'financial-transactions': { re: /wallet|payment|transaction|payout|ledger|refund|billing|balance|escrow|money|price|amount|fee|transfer|credit|debit|promo|coupon|quantity|cart|checkout/i, kinds: [], shapes: ['FinancialAtomicityShape', 'ServerFinancialAtomicityShape', 'SensitiveCollectionGuardShape'], nodeTypes: ['collection'] },
+  'cloud-cost-perf': { re: /listener|snapshot|interval|query|cache|batch|cron|function|trigger|worker|perf|cost|index|storage|cloud/i, kinds: [], shapes: ['RealtimeCleanupShape', 'PackageCycleShape'], nodeTypes: ['package'] },
+  'routes-navigation': { re: /route|nav|page|screen|layout|link|redirect|router|path|tab|menu|modal|deep/i, kinds: ['route'], shapes: ['CleanArchitectureUIShape', 'BoundaryValidationShape'], nodeTypes: [] },
+  'seo-legal-compliance': { re: /seo|meta|sitemap|robots|privacy|terms|legal|consent|gdpr|compliance|policy|cookie|head|og:|manifest|license|notice/i, kinds: [], shapes: ['BoundaryValidationShape'], nodeTypes: ['doc_concept'] },
+  'ux-a11y-offline': { re: /a11y|aria|label|focus|keyboard|offline|service.?worker|error|loading|empty|toast|dialog|form|ux|accessib|i18n/i, kinds: ['ui-component'], shapes: ['CleanArchitectureUIShape', 'RealtimeCleanupShape'], nodeTypes: [] },
+  'architecture-shared-hygiene': { re: /shared|util|lib|core|index|helper|cycle|dead|dup|config|types|schema|model|architecture|contract/i, kinds: ['config'], shapes: ['PackageCycleShape', 'CleanArchitectureUIShape', 'CriticalHubTestShape'], nodeTypes: ['package'] },
+  'mobile-release-readiness': { re: /mobile|android|ios|expo|capacitor|cordova|app\.json|plist|gradle|splash|icon|permission|push|notif|native|release|store/i, kinds: [], shapes: ['BoundaryValidationShape', 'RealtimeCleanupShape', 'CriticalHubTestShape'], nodeTypes: [] },
 };
 
 function readJsonFile(filePath, warnLabel = null) {
@@ -49,11 +50,13 @@ function loadKnowledgeConfig(root) {
   const profile = raw && typeof raw === 'object' ? raw : {};
   const knowledgeDirRel = typeof profile.knowledgeDir === 'string' && profile.knowledgeDir.trim()
     ? profile.knowledgeDir.trim().replace(/\\/g, '/').replace(/\/+$/, '') : 'graphify-out';
-  const knowledgeDir = path.resolve(absRoot, knowledgeDirRel);
-  const rel = path.relative(absRoot, knowledgeDir);
-  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
-    throw new Error(`Invalid knowledgeDir "${knowledgeDirRel}": must stay strictly inside "${absRoot}"`);
+  let knowledgeDir;
+  try {
+    knowledgeDir = assertRealpathWithinRoot(absRoot, knowledgeDirRel, { allowEqual: false, label: 'knowledgeDir' });
+  } catch (err) {
+    throw new Error(`Invalid knowledgeDir "${knowledgeDirRel}": ${err.message}`);
   }
+  const rel = path.relative(absRoot, knowledgeDir);
   return { profile, knowledgeDirRel: rel.split(path.sep).join('/'), knowledgeDir, strictOntology: profile.strictOntology === true };
 }
 
@@ -169,22 +172,28 @@ function computeCustomAxiomsDigest(ontoDir) {
   }
 }
 
-function tryReadCache(paths, treeDigest, customAxiomsDigest, effStrict) {
-  const ready = fs.existsSync(paths.manifestJson) && fs.existsSync(paths.graphJson)
-    && fs.existsSync(paths.firstLineBrief) && fs.existsSync(paths.reasoningReport);
-  if (!ready) return null;
+function tryReadCache(paths, treeDigest, metaDigest, customAxiomsDigest, effStrict) {
+  const required = [
+    paths.manifestJson, paths.graphJson, paths.graphReport, paths.graphHtml,
+    paths.firstLineBrief, paths.ontologyTtl, paths.ontologyJsonLd, paths.shapesTtl,
+    paths.canonicalNq, paths.canonicalSha, paths.reasoningReport, paths.ontoReport,
+  ];
+  if (!required.every((p) => fs.existsSync(p))) return null;
   const manifest = readJsonFile(paths.manifestJson);
-  if (!manifest || manifest.treeDigest !== treeDigest) return null;
+  if (!manifest || manifest.schemaVersion !== SCHEMA_VERSION) return null;
+  if (manifest.treeDigest !== treeDigest || manifest.metaDigest !== metaDigest) return null;
   if ((manifest.customAxiomsDigest ?? 'none') !== customAxiomsDigest) return null;
   if (Boolean(manifest.strictOntology) !== Boolean(effStrict)) return null;
   const graph = readJsonFile(paths.graphJson);
   const ontologyReport = readJsonFile(paths.reasoningReport);
   if (!graph || !ontologyReport) return null;
   if (ontologyReport.strict !== undefined && Boolean(ontologyReport.strict) !== Boolean(effStrict)) return null;
+  const firstLineBrief = fs.readFileSync(paths.firstLineBrief, 'utf8');
+  if (!firstLineBrief.trim()) return null;
   return {
     ok: Boolean(ontologyReport.ok), cacheStatus: 'CACHE_HIT', changedFiles: [], knowledgeDir: paths.knowledgeDir,
     canonicalHash: ontologyReport.canonicalHash, graph, graphSummary: graph.stats,
-    ontologyReport, firstLineBrief: fs.readFileSync(paths.firstLineBrief, 'utf8'), paths,
+    ontologyReport, firstLineBrief, paths,
   };
 }
 
@@ -194,22 +203,25 @@ export function ensureKnowledgeBase(root = process.cwd(), { force = false, stric
   const paths = buildPaths(cfg.knowledgeDir);
   const effStrict = Boolean(strictOntology ?? cfg.strictOntology);
   const fp = computeRepoFingerprint(absRoot, cfg.knowledgeDirRel);
+  const metaDigest = computeOntologyMetaDigest(cfg.profile);
   const customAxiomsDigest = computeCustomAxiomsDigest(paths.ontoDir);
   if (!force) {
-    const cached = tryReadCache(paths, fp.treeDigest, customAxiomsDigest, effStrict);
+    const cached = tryReadCache(paths, fp.treeDigest, metaDigest, customAxiomsDigest, effStrict);
     if (cached) return cached;
   }
   fs.mkdirSync(cfg.knowledgeDir, { recursive: true });
-  const graphRes = buildOrUpdateGraph(absRoot, { knowledgeDir: cfg.knowledgeDir, force, profile: cfg.profile });
+  const graphRes = buildOrUpdateGraph(absRoot, {
+    knowledgeDir: cfg.knowledgeDir, force, profile: cfg.profile, fingerprint: fp, metaDigest,
+  });
   const ontoRes = buildAndReasonOntology(graphRes.graph, { root: absRoot, ontoDir: paths.ontoDir, profile: cfg.profile });
   const ontologyReport = verifyAndPersistOntology(ontoRes, {
     ontoDir: paths.ontoDir, hasRulesFile: Boolean(graphRes.graph.hasRulesFile), strictOntology: effStrict,
   });
   const cacheStatus = graphRes.status === 'CACHE_HIT' ? 'CREATED' : graphRes.status;
   const firstLineBrief = formatFirstLineBrief({ ok: ontologyReport.ok, cacheStatus, graph: graphRes.graph, report: ontologyReport });
-  fs.writeFileSync(paths.firstLineBrief, firstLineBrief, 'utf8');
-  fs.writeFileSync(paths.manifestJson, `${JSON.stringify({
-    schemaVersion: '2.1.0', treeDigest: fp.treeDigest, customAxiomsDigest, strictOntology: effStrict,
+  atomicWriteFileSync(paths.firstLineBrief, firstLineBrief, 'utf8');
+  atomicWriteFileSync(paths.manifestJson, `${JSON.stringify({
+    schemaVersion: SCHEMA_VERSION, treeDigest: fp.treeDigest, metaDigest, customAxiomsDigest, strictOntology: effStrict,
     headSha: fp.headSha, canonicalHash: ontologyReport.canonicalHash, updatedAt: new Date().toISOString(),
   }, null, 2)}\n`, 'utf8');
   return {
@@ -293,13 +305,22 @@ function resolveGitChangedFiles(absRoot, files, baseSha, headSha) {
   if (baseSha) assertValidGitRef(baseSha, 'baseSha');
   assertValidGitRef(headSha, 'headSha');
   try {
-    const args = baseSha ? ['diff', '--name-only', `${baseSha}..${headSha}`, '--'] : ['status', '--porcelain'];
-    const out = execFileSync('git', args, { cwd: absRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-    return [...new Set(out.trimEnd().split(/\r?\n/).filter(Boolean).map((ln) => {
-      if (baseSha) return norm(ln);
-      const raw = ln.slice(3);
-      return norm(raw.includes(' -> ') ? raw.split(' -> ').pop() : raw);
-    }).filter(Boolean))];
+    const args = baseSha
+      ? ['diff', '--name-only', '-z', `${baseSha}..${headSha}`, '--']
+      : ['status', '--porcelain', '-z'];
+    const out = execFileSync('git', args, { cwd: absRoot, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+    const parts = out.split('\0').filter(Boolean);
+    if (baseSha) return [...new Set(parts.map(norm).filter(Boolean))];
+    const res = [];
+    for (let i = 0; i < parts.length; i += 1) {
+      const entry = parts[i];
+      if (entry.length < 4) continue;
+      const xy = entry.slice(0, 2);
+      const file = norm(entry.slice(3));
+      if (file) res.push(file);
+      if ((xy.includes('R') || xy.includes('C')) && parts[i + 1]) i += 1;
+    }
+    return [...new Set(res)];
   } catch (err) {
     process.stderr.write(`[qe_knowledge] git diff/status unavailable: ${err.message}\n`);
     return [];
@@ -313,13 +334,19 @@ export function computeGitBlastRadius(root, { files = [], baseSha = null, headSh
   const blastRadius = computeBlastRadius(res.graph, changedFiles);
   const impactedFiles = new Set([...changedFiles, ...(blastRadius.impactedFiles || []).map((f) => (typeof f === 'string' ? f : f.file))]);
   const impactedCols = new Set((blastRadius.impactedCollections || []).map((c) => (typeof c === 'string' ? c : (c.name || c.id || '')).replace(/^col:/, '')));
-  const allFindings = [...(res.ontologyReport?.shacl?.violations || []), ...(res.ontologyReport?.shacl?.warnings || [])];
+  const allViolations = res.ontologyReport?.shacl?.violations || [];
+  const allFindings = [...allViolations, ...(res.ontologyReport?.shacl?.warnings || [])];
   const affectedShaclFindings = allFindings.filter((f) => {
     if (f.file && impactedFiles.has(f.file)) return true;
     const hay = `${f.focusNode || ''} ${f.message || ''}`;
     return [...impactedCols].some((col) => col && hay.includes(col)) || [...impactedFiles].some((file) => file && hay.includes(file));
   });
-  return { changedFiles, blastRadius, affectedShaclFindings, canonicalHash: res.canonicalHash, ok: res.ok };
+  const owlClashes = res.ontologyReport?.owlConsistency?.clashes || [];
+  const owlConsistent = Boolean(res.ontologyReport?.owlConsistency?.consistent ?? true);
+  return {
+    changedFiles, blastRadius, affectedShaclFindings, allShaclViolations: allViolations,
+    owlConsistent, owlClashes, canonicalHash: res.canonicalHash, ok: res.ok,
+  };
 }
 
 function parseCliArgs(argv) {
@@ -347,40 +374,45 @@ function emitOutput(data, { json, brief, briefText }) {
 }
 
 function runCli(argv) {
-  const opts = parseCliArgs(argv);
-  const absRoot = path.resolve(opts.root);
-  if (!fs.existsSync(absRoot)) { process.stderr.write(`Directory not found: ${absRoot}\n`); process.exitCode = 2; return; }
-  if (opts.cmd === 'lens-context') {
-    const ctx = getLensContext(absRoot, opts.lens || 'architecture-shared-hygiene');
-    return emitOutput(ctx, { json: opts.json, brief: opts.brief, briefText: ctx.markdownBrief });
+  try {
+    const opts = parseCliArgs(argv);
+    const absRoot = path.resolve(opts.root);
+    if (!fs.existsSync(absRoot)) { process.stderr.write(`Directory not found: ${absRoot}\n`); process.exitCode = 2; return; }
+    if (opts.cmd === 'lens-context') {
+      const ctx = getLensContext(absRoot, opts.lens || 'architecture-shared-hygiene');
+      return emitOutput(ctx, { json: opts.json, brief: opts.brief, briefText: ctx.markdownBrief });
+    }
+    if (opts.cmd === 'blast-radius') {
+      return emitOutput(computeGitBlastRadius(absRoot, { files: opts.positionals, baseSha: opts.base, headSha: opts.head }), opts);
+    }
+    const kb = ensureKnowledgeBase(absRoot, { force: opts.force, strictOntology: opts.strict });
+    const rep = kb.ontologyReport || {};
+    const handlers = {
+      ensure: () => emitOutput({ ok: kb.ok, cacheStatus: kb.cacheStatus, changedFiles: kb.changedFiles, knowledgeDir: kb.knowledgeDir,
+        canonicalHash: kb.canonicalHash, graphSummary: kb.graphSummary, ontologyReport: rep, firstLineBrief: kb.firstLineBrief, paths: kb.paths },
+      { json: opts.json, brief: opts.brief, briefText: kb.firstLineBrief }),
+      query: () => emitOutput(queryGraph(kb.graph, opts.positionals.join(' ')), opts),
+      path: () => emitOutput(findShortestPath(kb.graph, opts.positionals[0] || '', opts.positionals[1] || ''), opts),
+      explain: () => emitOutput(explainEntity(kb.graph, opts.positionals.join(' ')), opts),
+      reason: () => emitOutput({ ok: kb.ok, canonicalHash: kb.canonicalHash, owlConsistency: rep.owlConsistency, reasoningStats: rep.reasoningStats, semanticDrift: rep.semanticDrift }, opts),
+      'validate-shacl': () => {
+        emitOutput({ ok: kb.ok, canonicalHash: kb.canonicalHash, owlConsistency: rep.owlConsistency, shacl: rep.shacl }, opts);
+        process.exitCode = kb.ok ? 0 : 1;
+      },
+      repairs: () => emitOutput({ canonicalHash: kb.canonicalHash, repairs: rep.repairs }, opts),
+      canonicalize: () => emitOutput({ canonicalHash: kb.canonicalHash, quadCount: rep.quadCount, canonicalNq: kb.paths.canonicalNq, canonicalSha: kb.paths.canonicalSha }, opts),
+      provenance: () => emitOutput(readProvenance(kb.paths.ontoDir), opts),
+      'modify-axiom': () => {
+        const [op, subject, predicate, object] = opts.positionals;
+        emitOutput(modifyOntologyAxiom(kb.paths.ontoDir, { op, subject, predicate, object }), opts);
+      },
+    };
+    if (!handlers[opts.cmd]) { process.stderr.write(`Unknown command: ${opts.cmd}\n`); process.exitCode = 2; return; }
+    handlers[opts.cmd]();
+  } catch (err) {
+    process.stderr.write(`[qe_knowledge] ${err?.message || err}\n`);
+    process.exitCode = 2;
   }
-  if (opts.cmd === 'blast-radius') {
-    return emitOutput(computeGitBlastRadius(absRoot, { files: opts.positionals, baseSha: opts.base, headSha: opts.head }), opts);
-  }
-  const kb = ensureKnowledgeBase(absRoot, { force: opts.force, strictOntology: opts.strict });
-  const rep = kb.ontologyReport || {};
-  const handlers = {
-    ensure: () => emitOutput({ ok: kb.ok, cacheStatus: kb.cacheStatus, changedFiles: kb.changedFiles, knowledgeDir: kb.knowledgeDir,
-      canonicalHash: kb.canonicalHash, graphSummary: kb.graphSummary, ontologyReport: rep, firstLineBrief: kb.firstLineBrief, paths: kb.paths },
-    { json: opts.json, brief: opts.brief, briefText: kb.firstLineBrief }),
-    query: () => emitOutput(queryGraph(kb.graph, opts.positionals.join(' ')), opts),
-    path: () => emitOutput(findShortestPath(kb.graph, opts.positionals[0] || '', opts.positionals[1] || ''), opts),
-    explain: () => emitOutput(explainEntity(kb.graph, opts.positionals.join(' ')), opts),
-    reason: () => emitOutput({ ok: kb.ok, canonicalHash: kb.canonicalHash, owlConsistency: rep.owlConsistency, reasoningStats: rep.reasoningStats, semanticDrift: rep.semanticDrift }, opts),
-    'validate-shacl': () => {
-      emitOutput({ ok: kb.ok, canonicalHash: kb.canonicalHash, owlConsistency: rep.owlConsistency, shacl: rep.shacl }, opts);
-      process.exitCode = kb.ok ? 0 : 1;
-    },
-    repairs: () => emitOutput({ canonicalHash: kb.canonicalHash, repairs: rep.repairs }, opts),
-    canonicalize: () => emitOutput({ canonicalHash: kb.canonicalHash, quadCount: rep.quadCount, canonicalNq: kb.paths.canonicalNq, canonicalSha: kb.paths.canonicalSha }, opts),
-    provenance: () => emitOutput(readProvenance(kb.paths.ontoDir), opts),
-    'modify-axiom': () => {
-      const [op, subject, predicate, object] = opts.positionals;
-      emitOutput(modifyOntologyAxiom(kb.paths.ontoDir, { op, subject, predicate, object }), opts);
-    },
-  };
-  if (!handlers[opts.cmd]) { process.stderr.write(`Unknown command: ${opts.cmd}\n`); process.exitCode = 2; return; }
-  handlers[opts.cmd]();
 }
 
 function isMainModule() {

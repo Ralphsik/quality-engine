@@ -1,0 +1,16 @@
+Quality Engine
+Copyright 2026 Quality Engine Contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Clean-Room Design & Non-Affiliation Notice (Apache-2.0 Section 6):
+- Quality Engine's knowledge graph, RDF/OWL 2 RL reasoner, W3C SHACL Core
+  validator, verified repair engine, and stdio MCP server are original
+  clean-room implementations with zero external npm dependencies.
+- Conceptual inspirations from public software engineering methodologies
+  (Graphify, OntoSource, Ontosphere, Google Elephant-Goldfish Model / EGM,
+  and Superpowers) are architectural references only; no LGPL, GPL, or
+  proprietary third-party source code is included.
+- Coding reference guides under `skills/coding-discipline/references/`
+  consolidate general community engineering practices for multi-runtime
+  agent workflows.

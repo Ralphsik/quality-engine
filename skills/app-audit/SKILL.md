@@ -27,7 +27,7 @@ This auto-creates or incrementally refreshes `graphify-out/` (structural graph, 
 
 | Mode | Scope | Lenses Loaded |
 | :--- | :--- | :--- |
-| **`preprod`** (default) | Full Go/No-Go release gate (Phase 0 graph/OWL/SHACL + live probes + security/money/infra/legal/mobile) | All 8 lenses + `.quality-engine.json` `liveProbe` & `customTests` |
+| **`preprod`** (default) | Full Go/No-Go release gate (Phase 0 graph/OWL/SHACL + optional `liveProbe` + 14-point security/money/infra/legal/mobile) | All 8 lenses + `.quality-engine.json` `liveProbe` (when `run_live_probe: true`) |
 | **`architecture`** | Existing app structural & quality audit (dead code, cycles, duplicates, shared consistency, UX/a11y, repo hygiene) | `architecture-shared-hygiene`, `routes-navigation`, `ux-a11y-offline`, `cloud-cost-perf` + duplicates/dataWrites probes |
 | **`targeted`** | Deep-dive into 1–2 specific areas requested by the user | Only the requested `references/lenses/<name>.md` |
 
@@ -40,6 +40,7 @@ Run `scripts/audit_orchestrator.py` with `run_workflow`:
   - `mode`: `"preprod"` | `"architecture"` | `"targeted"`
   - `lenses`: list of lens filenames without `.md` (for `targeted`)
   - `skip_goldfish`: `false` (set `true` for a lighter fast pass)
+  - `run_live_probe`: `false` (set `true` to execute `.quality-engine.json` `liveProbe` without shell)
   - `output_path`: optional Markdown output path
 
 ## Manual Fallback (when `run_workflow` is unavailable)

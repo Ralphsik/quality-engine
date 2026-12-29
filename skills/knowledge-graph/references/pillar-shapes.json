@@ -165,7 +165,7 @@
     {
       "id": "qe:PromptInjectionGuardShape",
       "severity": "sh:Warning",
-      "pillar": "Pillar 2 (Security & AI Prompt Boundaries)",
+      "pillar": "Pillar 1 (Security & AI Prompt Boundaries)",
       "targetClasses": ["qe:AiPromptModule"],
       "description": "AI/LLM invocation modules should separate system instructions from user input and validate structured outputs or tool calls.",
       "checks": [
@@ -177,6 +177,21 @@
         }
       ],
       "repairHint": "Separate system instructions from untrusted user input, validate tool arguments/outputs with strict schemas, and enforce RBAC server-side."
+    },
+    {
+      "id": "qe:ServerFinancialAtomicityShape",
+      "severity": "sh:Warning",
+      "pillar": "Pillar 2 (Server Financial Atomicity)",
+      "targetClasses": ["qe:FinancialMutation"],
+      "description": "Server-side financial mutations should execute inside an explicit atomic database transaction to prevent race conditions.",
+      "checks": [
+        {
+          "kind": "forbiddenType",
+          "class": "qe:UnbatchedServerWrite",
+          "message": "Server-side financial mutation executes outside an explicit transaction (qe:UnbatchedServerWrite)."
+        }
+      ],
+      "repairHint": "Wrap the server-side financial write in runTransaction(...) or an explicit SQL transaction (BEGIN...COMMIT)."
     }
   ]
 }

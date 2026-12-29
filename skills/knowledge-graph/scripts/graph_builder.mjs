@@ -7,6 +7,7 @@ import { gitFiles, readText, countLines, SOURCE_FILE, EXCLUDED_DIR, TEST_FILE } 
 import { analyzeImports, stronglyConnected } from '../../app-audit/scripts/ast/import-graph.mjs';
 import { findClientWrites } from '../../app-audit/scripts/ast/data-writes.mjs';
 import { POLYGLOT_FILE, POLYGLOT_TEST_FILE, extractPolyglotSource, resolvePolyglotImport } from './lang_extractors.mjs';
+import { SCHEMA_VERSION, assertRealpathWithinRoot, atomicWriteFileSync, isSafeRepoFile } from './path_guard.mjs';
 import { extractSecuritySignals } from './security_signals.mjs';
 
 const CODE_EXT = /\.(?:[cm]?[jt]sx?|py|sh|go|rs|java|kt|swift|dart|c|cpp|h|hpp|vue|svelte)$/;
@@ -15,10 +16,10 @@ const SKIP_DIRS = new Set(['.git', 'node_modules', 'dist', 'build', 'coverage'])
 const SERVER_RE = /(^|\/)(functions|server|api|scripts)\//;
 const SPEC_RE = /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bimport\s+|\b(?:jest|vi)\.mock\(\s*)['"]([^'"\n]+)['"]/g;
 const SUFFIXES = ['', '.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '/index.js', '/index.jsx', '/index.ts', '/index.tsx'];
-const SCHEMA_RE = /\bz\.(?:object|string|number|array|enum|union|record)\b|\.(?:safeParse|parse)\s*\(|\bJoi\.|\byup\.|\bajv\b|\bvalidate(?:Schema|Input|Payload|Request|Body)?\b/;
-const AUTH_RE = /\b(?:auth|uid|verifyIdToken|requireRole|hasRole|hmac|verifySignature)\b/i;
-const TX_RE = /\brunTransaction\s*\(|\.transaction\s*\(|\bBEGIN\b/;
-const FIN_RE = /wallets?|payments?|transactions?|payouts?|ledger|refunds?|billing/i;
+const SCHEMA_RE = /\bz\.(?:object|string|number|array|enum|union|record)\b|\b(?:schema|validator|payloadSchema|bodySchema|querySchema|inputSchema)\.(?:safeParse|parse)\s*\(|\bJoi\.|\byup\.|\bajv\b|\bvalidate(?:Schema|Input|Payload|Request|Body)?\b/;
+const AUTH_RE = /\b(?:verifyIdToken|requireRole|hasRole|requireAuth|isAuthenticated|verifySignature|verifyHmac|checkAuth|getAuth|req\.user|context\.auth|request\.auth)\b/i;
+const TX_RE = /\brunTransaction\s*\(|\.\$?transaction\s*\(|\bwithTransaction\s*\(|\bBEGIN\b/;
+const FIN_RE = /wallets?|payments?|transactions?|payouts?|ledger|refunds?|billing|promos?|promoCodes?|coupons?|escrows?|invoices?|balances?/i;
 const SENS_RE = /users?|accounts?|kyc|admin|roles?|secrets?|tokens?|orders?|supportEscalations?|chatThreads?/i;
 const WRITE_RE = /\b(?:updateDoc|setDoc|addDoc|deleteDoc)\s*\(|\b(?:batch|transaction|tx)\.(?:set|update|delete)\s*\(|\.(?:update|set|add|insert|upsert|delete)\s*\(\s*\{|\.delete\s*\(\s*\)/;
 const COL_HINTS = [/\bcollection\s*\(\s*[\w.()]+\s*,\s*['"]([\w-]+)['"]/, /\bdoc\s*\(\s*[\w.()]+\s*,\s*['"]([\w-]+)['"]/, /\.collection\s*\(\s*['"]([\w-]+)['"]/, /\.from\s*\(\s*['"]([\w-]+)['"]/];
@@ -27,7 +28,39 @@ const ROLE_RE = /\b(admin|user|owner|moderator|operator|customer|driver|seller|b
 const KW_CALL = new Set(['if', 'for', 'while', 'switch', 'catch', 'return', 'function', 'typeof', 'import', 'export', 'require', 'new', 'super', 'await', 'async', 'class', 'Math', 'Object', 'Array', 'JSON', 'Date', 'Map', 'Set', 'RegExp', 'Error', 'Promise', 'Number', 'String', 'Boolean', 'console', 'parseInt', 'parseFloat']);
 const posix = (p) => p.split(path.sep).join('/').replace(/^\.\//, '');
 const sha256 = (d) => crypto.createHash('sha256').update(d).digest('hex');
-const stripComments = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+function stripComments(t) {
+  let out = '';
+  let i = 0;
+  let q = null;
+  while (i < t.length) {
+    const ch = t[i];
+    const nx = t[i + 1];
+    if (q) {
+      out += ch;
+      if (ch === '\\' && i + 1 < t.length) { out += nx; i += 2; continue; }
+      if (ch === q) q = null;
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && nx === '/') {
+      while (i < t.length && t[i] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === '/' && nx === '*') {
+      i += 2;
+      while (i < t.length && !(t[i] === '*' && t[i + 1] === '/')) {
+        if (t[i] === '\n') out += '\n';
+        i += 1;
+      }
+      i += 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') q = ch;
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
 const isGit = (r) => fs.existsSync(path.join(r, '.git'));
 const isRules = (f) => /(^|\/)(?:firestore|storage)\.rules$/.test(f);
 const isTestPath = (f) => TEST_FILE.test(f) || POLYGLOT_TEST_FILE.test(f);
@@ -65,8 +98,10 @@ function readJsonSafe(file) {
 export function computeRepoFingerprint(root, knowledgeDirRel = 'graphify-out') {
   const absRoot = path.resolve(root); const fileDigests = {}; const lines = [];
   for (const rel of listFiles(absRoot, knowledgeDirRel)) {
+    const abs = path.join(absRoot, rel);
+    if (!isSafeRepoFile(absRoot, abs)) continue;
     let buf = null;
-    try { buf = fs.readFileSync(path.join(absRoot, rel)); } catch (err) { void err; continue; }
+    try { buf = fs.readFileSync(abs); } catch (err) { void err; continue; }
     fileDigests[rel] = sha256(buf); lines.push(`${rel}:${fileDigests[rel]}`);
   }
   return { headSha: readHeadSha(absRoot), treeDigest: sha256(lines.join('\n')), fileDigests };
@@ -195,7 +230,9 @@ function extractMarkdown(rel, text) {
   return { kind: 'markdown', docs };
 }
 function extractFile(root, rel) {
-  const text = readText(path.join(root, rel));
+  const abs = path.join(root, rel);
+  if (!isSafeRepoFile(root, abs)) return null;
+  const text = readText(abs);
   if (text === null) return null;
   if (isRules(rel)) return extractRules(rel, text);
   if (/\.md$/i.test(rel)) return extractMarkdown(rel, text);
@@ -205,7 +242,7 @@ function extractFile(root, rel) {
     return { kind: 'sql', tables };
   }
   if (EXCLUDED_DIR.test(rel) || rel.endsWith('.d.ts')) return { kind: 'other' };
-  if (SOURCE_FILE.test(rel)) return extractSource(rel, text);
+  if (SOURCE_FILE.test(rel) || /\.(?:vue|svelte)$/i.test(rel)) return extractSource(rel, text);
   if (POLYGLOT_FILE.test(rel)) return extractPolyglotSource(rel, text);
   return { kind: 'other' };
 }
@@ -234,13 +271,13 @@ function makeCollections(extracts, profile) {
   const ensure = (name) => {
     if (!cols.has(name)) {
       const isFinancial = FIN_RE.test(name) || fin.has(name.toLowerCase());
-      cols.set(name, { id: `col:${name}`, type: 'collection', label: name, name, isFinancial, isSensitive: isFinancial || SENS_RE.test(name) || sens.has(name.toLowerCase()), hasRule: false, publicWrite: false, ruleFile: null, ruleLine: null });
+      cols.set(name, { id: `col:${name}`, type: 'collection', label: name, name, isFinancial, isSensitive: isFinancial || SENS_RE.test(name) || sens.has(name.toLowerCase()), isSqlTable: false, hasRule: false, publicWrite: false, ruleFile: null, ruleLine: null });
     }
     return cols.get(name);
   };
   for (const [rel, ex] of Object.entries(extracts)) {
-    if (ex.kind === 'rules') for (const r of ex.rules) { const c = ensure(r.collection); c.hasRule = true; c.ruleFile = r.file; c.ruleLine = r.line; if (r.allowPublicWrite) c.publicWrite = true; }
-    else if (ex.kind === 'sql') for (const t of ex.tables) ensure(t.name);
+    if (ex.kind === 'rules') for (const r of ex.rules) { const c = ensure(r.collection); c.hasRule = true; c.isSqlTable = false; c.ruleFile = r.file; c.ruleLine = r.line; if (r.allowPublicWrite) c.publicWrite = true; }
+    else if (ex.kind === 'sql') for (const t of ex.tables) { const c = ensure(t.name); if (!c.hasRule) c.isSqlTable = true; }
     else if (ex.kind === 'source' && ex.module?.kind !== 'test' && !isTestPath(rel)) for (const w of ex.writes || []) ensure(w.collection);
   }
   return cols;
@@ -346,7 +383,7 @@ function assembleGraph(root, fingerprint, extracts, profile) {
   for (const e of edges) conf[e.confidenceTag] = (conf[e.confidenceTag] || 0) + 1;
   const cnt = (t) => nodes.filter((n) => n.type === t).length;
   const stats = { nodeCount: nodes.length, edgeCount: edges.length, communityCount: communities.length, moduleCount: modFiles.length, symbolCount: cnt('symbol'), collectionCount: cols.size, ruleCount: cnt('security_rule'), docCount: cnt('doc_concept'), packageCount: pkgSet.size, cycleCount: fileCycles.length + packageCycles.length, deadFileCount: (imp?.dead || []).length, unresolvedCount: (imp?.unresolved || []).length, confidenceCounts: conf };
-  return { schemaVersion: '2.1.0', root, fingerprint, fileExtracts: extracts, nodes, edges, communities, hubs: imp?.hubs || [], packageCycles, fileCycles, deadFiles: imp?.dead || [], cascadeDeadFiles: imp?.cascade || [], unresolvedImports: imp?.unresolved || [], hasRulesFile: Object.keys(extracts).some(isRules), stats };
+  return { schemaVersion: SCHEMA_VERSION, root, fingerprint, fileExtracts: extracts, nodes, edges, communities, hubs: imp?.hubs || [], packageCycles, fileCycles, deadFiles: imp?.dead || [], cascadeDeadFiles: imp?.cascade || [], unresolvedImports: imp?.unresolved || [], hasRulesFile: Object.keys(extracts).some(isRules), stats };
 }
 function renderReport(g) {
   const s = g.stats; const pub = g.nodes.filter((n) => n.type === 'security_rule' && n.allowPublicWrite);
@@ -355,39 +392,46 @@ function renderReport(g) {
 }
 function renderHtml(graph) {
   const cmap = Object.fromEntries(graph.communities.flatMap((c) => c.nodeIds.map((id) => [id, c.id])));
-  const payload = JSON.stringify({ nodes: graph.nodes.slice(0, 400).map((n) => ({ id: n.id, type: n.type, label: n.label, file: n.file || '', line: n.line || 0, comm: cmap[n.id] || 'comm-1' })), edges: graph.edges.slice(0, 900).map((e) => ({ from: e.from, to: e.to, type: e.type, tag: e.confidenceTag })), communities: graph.communities.map((c) => ({ id: c.id, label: c.label })) }).replace(/</g, '\\u003c');
-  return `<!doctype html><html><head><meta charset="utf-8"><title>Quality Engine Graph</title><style>body{margin:0;font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0}header{display:flex;gap:8px;padding:10px;background:#1e293b;align-items:center}input,select,button{background:#0f172a;color:#e2e8f0;border:1px solid #475569;padding:6px 8px;border-radius:6px}#info{margin-left:auto;font-size:12px;color:#94a3b8}svg{width:100vw;height:calc(100vh - 52px);display:block}</style></head><body><header><input id="q" placeholder="Search..."><select id="c"><option value="">All communities</option></select><button id="mAll">All</button><button id="mAbox">A-Box</button><button id="mTbox">T-Box</button><span id="info"></span></header><svg id="svg" viewBox="0 0 1200 760"></svg><script>
+  const payload = JSON.stringify({ totalNodes: graph.nodes.length, totalEdges: graph.edges.length, nodes: graph.nodes.slice(0, 400).map((n) => ({ id: n.id, type: n.type, label: n.label, file: n.file || '', line: n.line || 0, comm: cmap[n.id] || 'comm-1' })), edges: graph.edges.slice(0, 900).map((e) => ({ from: e.from, to: e.to, type: e.type, tag: e.confidenceTag })), communities: graph.communities.map((c) => ({ id: c.id, label: c.label })) }).replace(/</g, '\\u003c');
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Quality Engine Graph</title><style>body{margin:0;font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0}header{display:flex;flex-wrap:wrap;gap:8px;padding:10px;background:#1e293b;align-items:center}input,select,button{background:#0f172a;color:#e2e8f0;border:1px solid #94a3b8;padding:8px 12px;min-height:44px;border-radius:6px;font-size:14px}button[aria-pressed="true"]{background:#0284c7;border-color:#e2e8f0;color:#fff}input:focus-visible,select:focus-visible,button:focus-visible,circle:focus-visible{outline:2px solid #38bdf8;outline-offset:2px}#info{margin-left:auto;font-size:13px;color:#cbd5e1}svg{width:100vw;height:calc(100vh - 68px);display:block}</style></head><body><header><input id="q" aria-label="Search nodes" placeholder="Search..."><select id="c" aria-label="Filter by community"><option value="">All communities</option></select><button id="mAll" type="button" aria-pressed="true">All</button><button id="mAbox" type="button" aria-pressed="false">A-Box</button><button id="mTbox" type="button" aria-pressed="false">T-Box</button><span id="info" role="status" aria-live="polite"></span></header><svg id="svg" role="img" aria-label="Quality Engine knowledge graph" viewBox="0 0 1200 760"></svg><script>
 const D=${payload},$=i=>document.getElementById(i),svg=$('svg'),COL={module:'#38bdf8',symbol:'#a78bfa',collection:'#34d399',security_rule:'#f87171',doc_concept:'#fbbf24',package:'#fb923c'};let mode='all';
 D.communities.forEach(c=>{const o=document.createElement('option');o.value=c.id;o.textContent=c.id+' '+c.label;$('c').appendChild(o);});
 const el=(t,a)=>{const n=document.createElementNS('http://www.w3.org/2000/svg',t);Object.entries(a).forEach(([k,v])=>n.setAttribute(k,v));return n;};
-const draw=()=>{svg.textContent='';const q=$('q').value.toLowerCase(),cf=$('c').value,nm=new Map(D.nodes.map(x=>[x.id,x]));const base=mode==='tbox'?Object.keys(COL).map(t=>({id:'T:'+t,type:t,label:t+' ('+D.nodes.filter(x=>x.type===t).length+')',comm:'',file:'',line:0})):D.nodes.filter(n=>(mode!=='abox'||['module','symbol','collection','security_rule'].includes(n.type))&&(!q||n.label.toLowerCase().includes(q)||n.file.toLowerCase().includes(q))&&(!cf||n.comm===cf));const ids=new Set(base.map(n=>n.id)),pos={};base.forEach((n,i)=>{const a=2*Math.PI*i/Math.max(base.length,1),r=Math.min(310,120+base.length*2);pos[n.id]={x:600+r*Math.cos(a),y:380+r*Math.sin(a)};});const edges=mode==='tbox'?[...new Set(D.edges.map(e=>{const a=nm.get(e.from),b=nm.get(e.to);return a&&b?'T:'+a.type+'|T:'+b.type+'|'+e.tag:'';}).filter(Boolean))].map(s=>{const [from,to,tag]=s.split('|');return{from,to,tag};}):D.edges.filter(e=>ids.has(e.from)&&ids.has(e.to));edges.forEach(e=>{const a=pos[e.from],b=pos[e.to];if(!a||!b)return;const inf=e.tag!=='EXTRACTED';svg.appendChild(el('line',{x1:a.x,y1:a.y,x2:b.x,y2:b.y,stroke:inf?'#d97706':'#475569','stroke-width':inf?1.6:1,'stroke-dasharray':inf?'5,4':'',opacity:.75}));});base.forEach(n=>{const p=pos[n.id],g=el('g',{}),c=el('circle',{cx:p.x,cy:p.y,r:mode==='tbox'?18:6,fill:COL[n.type]||'#cbd5e1'}),ti=el('title',{});ti.textContent=n.id+' '+n.file+(n.line?':'+n.line:'');c.appendChild(ti);g.appendChild(c);if(base.length<80){const tx=el('text',{x:p.x+10,y:p.y+4,fill:'#e2e8f0','font-size':mode==='tbox'?12:10});tx.textContent=n.label.slice(0,26);g.appendChild(tx);}svg.appendChild(g);});$('info').textContent=base.length+' nodes, '+edges.length+' edges (amber dashed = INFERRED/AMBIGUOUS)';};
-$('q').oninput=$('c').onchange=draw;$('mAll').onclick=()=>{mode='all';draw();};$('mAbox').onclick=()=>{mode='abox';draw();};$('mTbox').onclick=()=>{mode='tbox';draw();};draw();</script></body></html>\n`;
+const setMode=m=>{mode=m;[['mAll','all'],['mAbox','abox'],['mTbox','tbox']].forEach(([id,v])=>$(id).setAttribute('aria-pressed',String(m===v)));draw();};
+const draw=()=>{svg.textContent='';const q=$('q').value.toLowerCase(),cf=$('c').value,nm=new Map(D.nodes.map(x=>[x.id,x]));const base=mode==='tbox'?Object.keys(COL).map(t=>({id:'T:'+t,type:t,label:t+' ('+D.nodes.filter(x=>x.type===t).length+')',comm:'',file:'',line:0})):D.nodes.filter(n=>(mode!=='abox'||['module','symbol','collection','security_rule'].includes(n.type))&&(!q||n.label.toLowerCase().includes(q)||n.file.toLowerCase().includes(q))&&(!cf||n.comm===cf));const ids=new Set(base.map(n=>n.id)),pos={};base.forEach((n,i)=>{const a=2*Math.PI*i/Math.max(base.length,1),r=Math.min(310,120+base.length*2);pos[n.id]={x:600+r*Math.cos(a),y:380+r*Math.sin(a)};});const edges=mode==='tbox'?[...new Set(D.edges.map(e=>{const a=nm.get(e.from),b=nm.get(e.to);return a&&b?'T:'+a.type+'|T:'+b.type+'|'+e.tag:'';}).filter(Boolean))].map(s=>{const [from,to,tag]=s.split('|');return{from,to,tag};}):D.edges.filter(e=>ids.has(e.from)&&ids.has(e.to));edges.forEach(e=>{const a=pos[e.from],b=pos[e.to];if(!a||!b)return;const inf=e.tag!=='EXTRACTED';svg.appendChild(el('line',{x1:a.x,y1:a.y,x2:b.x,y2:b.y,stroke:inf?'#fbbf24':'#94a3b8','stroke-width':inf?1.6:1,'stroke-dasharray':inf?'5,4':'',opacity:.75}));});base.forEach(n=>{const p=pos[n.id],g=el('g',{}),desc=n.id+' '+(n.file||'')+(n.line?':'+n.line:''),c=el('circle',{cx:p.x,cy:p.y,r:mode==='tbox'?18:6,fill:COL[n.type]||'#cbd5e1',tabindex:'0','aria-label':desc}),ti=el('title',{});ti.textContent=desc;c.appendChild(ti);c.onfocus=c.onclick=()=>{$('info').textContent=desc;};g.appendChild(c);if(base.length<80){const tx=el('text',{x:p.x+10,y:p.y+4,fill:'#e2e8f0','font-size':mode==='tbox'?12:10});tx.textContent=n.label.slice(0,26);g.appendChild(tx);}svg.appendChild(g);});const trunc=D.totalNodes>D.nodes.length?' (showing '+D.nodes.length+' of '+D.totalNodes+' nodes)':'';const lblHint=base.length>=80?' | filter to show labels':'';$('info').textContent=base.length+' nodes, '+edges.length+' edges'+trunc+lblHint;};
+$('q').oninput=$('c').onchange=draw;$('mAll').onclick=()=>setMode('all');$('mAbox').onclick=()=>setMode('abox');$('mTbox').onclick=()=>setMode('tbox');draw();</script></body></html>\n`;
 }
-export function buildOrUpdateGraph(root, { knowledgeDir = path.join(root, 'graphify-out'), force = false, profile = {} } = {}) {
-  const absRoot = path.resolve(root); const absKnow = path.resolve(absRoot, knowledgeDir);
-  const relKnow = path.relative(absRoot, absKnow);
-  if (!relKnow || relKnow.startsWith('..') || path.isAbsolute(relKnow)) {
-    throw new Error(`Invalid knowledgeDir "${knowledgeDir}": must stay strictly inside "${absRoot}"`);
+export function buildOrUpdateGraph(root, { knowledgeDir = path.join(root, 'graphify-out'), force = false, profile = {}, fingerprint = null, metaDigest = null } = {}) {
+  const absRoot = path.resolve(root);
+  let absKnow;
+  try {
+    absKnow = assertRealpathWithinRoot(absRoot, knowledgeDir, { allowEqual: false, label: 'knowledgeDir' });
+  } catch (err) {
+    throw new Error(`Invalid knowledgeDir "${knowledgeDir}": ${err.message}`);
   }
-  const knowRel = posix(relKnow);
+  const knowRel = posix(path.relative(absRoot, absKnow));
   const paths = { graphJson: path.join(absKnow, 'graph.json'), graphReport: path.join(absKnow, 'GRAPH_REPORT.md'), graphHtml: path.join(absKnow, 'graph.html') };
-  const fingerprint = computeRepoFingerprint(absRoot, knowRel); const existing = readJsonSafe(paths.graphJson);
-  if (!force && existing && fs.existsSync(paths.graphReport) && fs.existsSync(paths.graphHtml) && existing.fingerprint?.treeDigest === fingerprint.treeDigest) {
+  const fp = fingerprint || computeRepoFingerprint(absRoot, knowRel);
+  const existing = readJsonSafe(paths.graphJson);
+  const schemaMatches = existing?.schemaVersion === SCHEMA_VERSION && (!metaDigest || existing?.metaDigest === metaDigest);
+  if (!force && schemaMatches && fs.existsSync(paths.graphReport) && fs.existsSync(paths.graphHtml) && existing.fingerprint?.treeDigest === fp.treeDigest) {
     return { status: 'CACHE_HIT', changedFiles: [], graph: existing, paths };
   }
-  const prevDigests = existing?.fingerprint?.fileDigests || {}; const prevExtracts = (!force && existing?.fileExtracts) ? existing.fileExtracts : null;
+  const prevDigests = schemaMatches ? (existing?.fingerprint?.fileDigests || {}) : {};
+  const prevExtracts = (!force && schemaMatches && existing?.fileExtracts) ? existing.fileExtracts : null;
   const changed = new Set();
-  for (const [rel, dig] of Object.entries(fingerprint.fileDigests)) if (!prevExtracts?.[rel] || prevDigests[rel] !== dig) changed.add(rel);
-  for (const rel of Object.keys(prevDigests)) if (!fingerprint.fileDigests[rel]) changed.add(rel);
+  for (const [rel, dig] of Object.entries(fp.fileDigests)) if (!prevExtracts?.[rel] || prevDigests[rel] !== dig) changed.add(rel);
+  for (const rel of Object.keys(prevDigests)) if (!fp.fileDigests[rel]) changed.add(rel);
   const extracts = {};
-  for (const rel of Object.keys(fingerprint.fileDigests).sort()) {
+  for (const rel of Object.keys(fp.fileDigests).sort()) {
     const ex = (prevExtracts && !changed.has(rel)) ? prevExtracts[rel] : extractFile(absRoot, rel);
     if (ex) extracts[rel] = ex;
   }
-  const graph = assembleGraph(absRoot, fingerprint, extracts, profile);
+  const graph = { ...assembleGraph(absRoot, fp, extracts, profile), ...(metaDigest ? { metaDigest } : {}) };
   fs.mkdirSync(absKnow, { recursive: true });
-  fs.writeFileSync(paths.graphJson, JSON.stringify(graph, null, 2));
-  fs.writeFileSync(paths.graphReport, renderReport(graph)); fs.writeFileSync(paths.graphHtml, renderHtml(graph));
+  atomicWriteFileSync(paths.graphJson, JSON.stringify(graph, null, 2));
+  atomicWriteFileSync(paths.graphReport, renderReport(graph));
+  atomicWriteFileSync(paths.graphHtml, renderHtml(graph));
   return { status: prevExtracts ? 'INCREMENTAL' : 'CREATED', changedFiles: [...changed].sort(), graph, paths };
 }
 function rankNodes(graph, text, limit = 15) {

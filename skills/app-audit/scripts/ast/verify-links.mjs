@@ -16,14 +16,14 @@ export function githubSlug(text) {
   return text.toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/ /g, '-');
 }
 
-export function verifyMarkdown(file, { style = true } = {}) {
+export function verifyMarkdown(file, { style = true, root = null } = {}) {
   const raw = readText(file);
   if (raw === null) return { file, fileLinks: 0, anchors: 0, errors: [`unreadable file: ${file}`], warnings: [] };
   const withoutFences = raw.replace(/```[\s\S]*?```/g, '');
   const headings = parseHeadings(withoutFences);
   const report = { file, fileLinks: 0, anchors: 0, errors: [], warnings: [] };
   const linkText = withoutFences.replace(/``[^\n]*?``/g, '').replace(/`[^`\n]*`/g, '');
-  for (const [, target] of linkText.matchAll(LINK)) checkLink(report, file, target, headings.slugs);
+  for (const [, target] of linkText.matchAll(LINK)) checkLink(report, file, target, headings.slugs, root);
   if (style) checkStyle(report, withoutFences.split('\n'), headings.list);
   return report;
 }
@@ -44,17 +44,52 @@ function parseHeadings(text) {
   return { list, slugs };
 }
 
-function checkLink(report, file, target, slugs) {
+function safeDecode(str) {
+  try {
+    return decodeURIComponent(str);
+  } catch (err) {
+    void err;
+    return str;
+  }
+}
+
+function checkLink(report, file, target, slugs, root = null) {
   if (/^(https?:|mailto:|customization:)/.test(target)) return;
   if (target.startsWith('#')) {
     report.anchors += 1;
-    if (!slugs.has(decodeURIComponent(target.slice(1)))) report.errors.push(`missing anchor: ${target}`);
+    if (!slugs.has(safeDecode(target.slice(1)))) report.errors.push(`missing anchor: ${target}`);
     return;
   }
   report.fileLinks += 1;
   const [rawPath, fragment] = target.split('#');
-  const decoded = decodeURIComponent(rawPath);
-  const abs = decoded.startsWith('file://') ? fileURLToPath(decoded) : path.resolve(path.dirname(file), decoded);
+  const decoded = safeDecode(rawPath);
+  if (root && decoded.startsWith('file://')) {
+    report.errors.push(`disallowed file:// link outside repo: ${target}`);
+    return;
+  }
+  let abs;
+  try {
+    abs = decoded.startsWith('file://') ? fileURLToPath(decoded) : path.resolve(path.dirname(file), decoded);
+  } catch (err) {
+    void err;
+    report.errors.push(`invalid link path: ${target}`);
+    return;
+  }
+  if (root) {
+    const absRoot = path.resolve(root);
+    const rel = path.relative(absRoot, abs);
+    if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+      report.errors.push(`link escapes repository root: ${target}`);
+      return;
+    }
+    if (fs.existsSync(abs) && fs.existsSync(absRoot)) {
+      const realRel = path.relative(fs.realpathSync(absRoot), fs.realpathSync(abs));
+      if (realRel === '..' || realRel.startsWith(`..${path.sep}`) || path.isAbsolute(realRel)) {
+        report.errors.push(`symlink link escapes repository root: ${target}`);
+        return;
+      }
+    }
+  }
   if (!fs.existsSync(abs)) {
     report.errors.push(`missing target: ${target}`);
     return;

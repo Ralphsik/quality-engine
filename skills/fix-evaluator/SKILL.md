@@ -16,6 +16,7 @@ Run `scripts/evaluate_fixes_workflow.py` via `run_workflow`:
   - `report_path`: path to previous audit report or plan Markdown
   - `base_sha`: starting git SHA (e.g. `HEAD~5`)
   - `head_sha`: ending git SHA (default `HEAD`)
+  - `run_custom_tests`: `false` (set `true` to execute `.quality-engine.json` `customTests` without shell)
   - `output_path`: optional Markdown report destination
 
 ## Manual Fallback

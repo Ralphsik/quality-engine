@@ -65,15 +65,26 @@ export function extractAuditItems({ root = process.cwd(), reportPath = null, bas
     result.referencedFiles = [...refs].sort();
   }
 
+  const gitOpts = { cwd: absRoot, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 };
   try {
     if (baseSha) {
       const range = `${baseSha}..${headSha}`;
-      result.diffStat = execFileSync('git', ['diff', '--stat', range, '--'], { cwd: absRoot, encoding: 'utf8' }).trim();
-      const names = execFileSync('git', ['diff', '--name-only', range, '--'], { cwd: absRoot, encoding: 'utf8' }).trim();
-      result.changedFiles = names ? names.split(/\r?\n/).filter(Boolean) : [];
+      result.diffStat = execFileSync('git', ['diff', '--stat', range, '--'], gitOpts).trim();
+      const names = execFileSync('git', ['diff', '--name-only', '-z', range, '--'], gitOpts);
+      result.changedFiles = names ? [...new Set(names.split('\0').filter(Boolean))] : [];
     } else {
-      const status = execFileSync('git', ['status', '--porcelain'], { cwd: absRoot, encoding: 'utf8' });
-      result.changedFiles = parsePorcelainStatus(status);
+      const status = execFileSync('git', ['status', '--porcelain', '-z'], gitOpts);
+      const entries = status.split('\0').filter(Boolean);
+      const files = [];
+      for (let i = 0; i < entries.length; i += 1) {
+        const entry = entries[i];
+        if (entry.length < 4) continue;
+        const xy = entry.slice(0, 2);
+        const file = entry.slice(3);
+        if (file) files.push(file);
+        if ((xy.includes('R') || xy.includes('C')) && entries[i + 1]) i += 1;
+      }
+      result.changedFiles = [...new Set(files)];
     }
   } catch (err) {
     result.gitWarning = err.message;

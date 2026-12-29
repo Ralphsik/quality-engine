@@ -43,13 +43,19 @@ def load_profile(root=REPO_ROOT):
 
 cfg = args if isinstance(args, dict) else {}
 report_path = cfg.get("report_path", "")
-base_sha = cfg.get("base_sha", "")
-head_sha = cfg.get("head_sha", "HEAD")
+base_sha = cfg.get("base_sha") or ""
+head_sha = cfg.get("head_sha") or "HEAD"
 model_tier = cfg.get("model", "inherit")
 output_path = cfg.get("output_path")
 run_custom_tests = cfg.get("run_custom_tests") is True
 
 phase("Phase 1 — Extract Audit Items, Blast-Radius Graph/SHACL & Project Gates")
+
+profile = load_profile(REPO_ROOT)
+if isinstance(profile.get("knowledgeDir"), str) and profile["knowledgeDir"].strip():
+    safe_know = resolve_within_root(profile["knowledgeDir"], REPO_ROOT)
+    if safe_know == REPO_ROOT:
+        raise ValueError("Invalid knowledgeDir: must be a subdirectory inside repository root")
 
 cmd = ["node", str(EXTRACT_SCRIPT), "--root", str(REPO_ROOT), "--json"]
 if report_path:
@@ -60,11 +66,19 @@ if base_sha:
 
 try:
     extract_proc = subprocess.run(cmd, cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=180)
-    context_json = extract_proc.stdout.strip() or "{}"
+    if extract_proc.returncode != 0:
+        context_json = json.dumps({
+            "ok": False,
+            "exitCode": extract_proc.returncode,
+            "error": "extract_audit_items failed",
+            "stderr": extract_proc.stderr[:2000],
+        })
+    else:
+        context_json = extract_proc.stdout.strip() or json.dumps({"ok": False, "error": "extract_audit_items returned empty stdout"})
 except subprocess.TimeoutExpired:
-    context_json = json.dumps({"error": "extract_audit_items timed out after 180s"})
+    context_json = json.dumps({"ok": False, "error": "extract_audit_items timed out after 180s"})
 except Exception as exc:
-    context_json = json.dumps({"error": str(exc)})
+    context_json = json.dumps({"ok": False, "error": str(exc)})
 
 blast_cmd = ["node", str(KNOWLEDGE_SCRIPT), "blast-radius", "--root", str(REPO_ROOT)]
 if base_sha:
@@ -73,29 +87,42 @@ blast_cmd.append("--json")
 
 try:
     blast_proc = subprocess.run(blast_cmd, cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=180)
-    blast_raw = blast_proc.stdout.strip() or "{}"
-    try:
-        blast_data = json.loads(blast_raw)
-    except Exception as exc:
-        blast_data = {"parseError": str(exc), "stderr": blast_proc.stderr[:1000]}
+    blast_raw = blast_proc.stdout.strip()
+    if blast_proc.returncode != 0:
+        blast_data = {
+            "ok": False,
+            "exitCode": blast_proc.returncode,
+            "error": "qe_knowledge blast-radius failed",
+            "stderr": blast_proc.stderr[:2000],
+        }
+    elif not blast_raw:
+        blast_data = {"ok": False, "error": "qe_knowledge blast-radius returned empty stdout", "stderr": blast_proc.stderr[:1000]}
+    else:
+        try:
+            blast_data = json.loads(blast_raw)
+        except Exception as exc:
+            blast_data = {"ok": False, "parseError": str(exc), "stderr": blast_proc.stderr[:1000]}
 except subprocess.TimeoutExpired:
-    blast_data = {"error": "blast-radius timed out after 180s"}
+    blast_data = {"ok": False, "error": "blast-radius timed out after 180s"}
 except Exception as exc:
-    blast_data = {"error": str(exc)}
+    blast_data = {"ok": False, "error": str(exc)}
 blast_json = json.dumps(blast_data, ensure_ascii=False, indent=2)
-
-profile = load_profile(REPO_ROOT)
-if isinstance(profile.get("knowledgeDir"), str) and profile["knowledgeDir"].strip():
-    resolve_within_root(profile["knowledgeDir"], REPO_ROOT)
 
 test_results = []
 if run_custom_tests and isinstance(profile.get("customTests"), list):
     for test_cmd in profile["customTests"]:
-        if not isinstance(test_cmd, str) or not test_cmd.strip():
-            test_results.append({"cmd": test_cmd, "code": -1, "tail": "Invalid customTest: expected non-empty string"})
+        if isinstance(test_cmd, list) and test_cmd and all(isinstance(t, str) and t for t in test_cmd):
+            argv = test_cmd
+        elif isinstance(test_cmd, str) and test_cmd.strip():
+            try:
+                argv = shlex.split(test_cmd)
+            except ValueError as exc:
+                test_results.append({"cmd": test_cmd, "code": -1, "tail": f"Invalid customTest quoting: {exc}"})
+                continue
+        else:
+            test_results.append({"cmd": test_cmd, "code": -1, "tail": "Invalid customTest: expected non-empty string or argv list"})
             continue
         try:
-            argv = shlex.split(test_cmd)
             proc = subprocess.run(
                 argv,
                 shell=False,

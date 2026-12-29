@@ -139,6 +139,8 @@ raw_know_dir = profile.get("knowledgeDir", "graphify-out")
 if not isinstance(raw_know_dir, str) or not raw_know_dir.strip():
     raw_know_dir = "graphify-out"
 safe_knowledge_dir = resolve_within_root(raw_know_dir, REPO_ROOT)
+if safe_knowledge_dir == REPO_ROOT:
+    raise ValueError("Invalid knowledgeDir: must be a subdirectory inside repository root")
 
 knowledge_raw = run_cmd(
     ["node", str(KNOWLEDGE_SCRIPT), "ensure", "--root", str(REPO_ROOT), "--json"],
@@ -148,10 +150,13 @@ knowledge_raw = run_cmd(
 knowledge_proc_code = knowledge_raw.get("code", -1)
 knowledge_data = parse_json_output(knowledge_raw)
 first_line_brief = knowledge_data.get("firstLineBrief", "")
-if not first_line_brief:
+if not first_line_brief and knowledge_proc_code == 0:
     brief_path = safe_knowledge_dir / "FIRST_LINE_BRIEF.md"
     if brief_path.exists():
-        first_line_brief = brief_path.read_text(encoding="utf-8")
+        try:
+            first_line_brief = brief_path.read_text(encoding="utf-8")[:6000]
+        except OSError:
+            first_line_brief = ""
 
 ontology_report = knowledge_data.get("ontologyReport") or {}
 owl_consistency = ontology_report.get("owlConsistency") or {}
@@ -202,7 +207,10 @@ if mode == "architecture":
 
 live_probe_cmd = profile.get("liveProbe")
 if run_live_probe and isinstance(live_probe_cmd, str) and live_probe_cmd.strip() and mode == "preprod":
-    probe_outputs["liveProbe"] = run_cmd(shlex.split(live_probe_cmd), timeout_sec=180, max_stdout=4000)
+    try:
+        probe_outputs["liveProbe"] = run_cmd(shlex.split(live_probe_cmd), timeout_sec=180, max_stdout=4000)
+    except ValueError as exc:
+        probe_outputs["liveProbe"] = {"cmd": live_probe_cmd, "code": -1, "stderr": f"Invalid liveProbe quoting: {exc}"}
 
 probe_json = json.dumps(probe_outputs, ensure_ascii=False, indent=2)
 log(f"Phase 1 complete (lenses: {', '.join(active_lenses)}).")
@@ -345,7 +353,12 @@ if not skip_goldfish:
 # ---------------------------------------------------------------------------
 phase("Phase 4 — Elephant Consolidation & Verdict")
 
-formal_gate_blocked = (owl_consistent is not True) or (len(shacl_violations) > 0) or (knowledge_proc_code != 0)
+formal_gate_blocked = (
+    (owl_consistent is not True)
+    or (len(shacl_violations) > 0)
+    or (knowledge_proc_code != 0)
+    or (knowledge_data.get("ok") is False)
+)
 template_text = TEMPLATE_PATH.read_text(encoding="utf-8")
 final_report = await agent(
     prompt=(

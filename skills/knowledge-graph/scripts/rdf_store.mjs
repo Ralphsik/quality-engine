@@ -26,7 +26,7 @@ const PREFIX_ENTRIES = Object.entries(PREFIXES);
 const BLANK_NODE_RE = /^_:[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
 const CURIE_RE = /^([a-z][a-z0-9_-]*):([A-Za-z0-9_./#-]+)$/i;
 const FULL_IRI_RE = /^(https?|urn):[^\s<>"{}|\\^`\x00-\x20]+$/i;
-const QUOTED_LITERAL_RE = /^"((?:\\.|[^"\\])*)"(?:\^\^([^\s]+)|@([a-zA-Z]{2,8}(?:-[a-zA-Z0-9]{1,8})*))?$/;
+const QUOTED_LITERAL_RE = /^"((?:\\.|[^"\\\r\n])*)"(?:\^\^([^\s]+)|@([a-zA-Z]{2,8}(?:-[a-zA-Z0-9]{1,8})*))?$/;
 const PN_LOCAL_RE = /^[A-Za-z_][A-Za-z0-9_.-]*$/;
 
 function sha256(text) {
@@ -215,13 +215,18 @@ function resolveCanonicalNQuads(fQuads, bnodes) {
   return assign(new Map());
 }
 
+function unescapeLiteral(value) {
+  return String(value).replace(/\\([\\nrt"])/g, (_, ch) => ({ '\\': '\\', n: '\n', r: '\r', t: '\t', '"': '"' }[ch] ?? ch));
+}
+
 function formatJsonLdObject(obj) {
   if (isBlankNode(obj)) return { '@id': obj };
   const lit = String(obj).match(QUOTED_LITERAL_RE);
   if (lit) {
-    if (lit[2]) return { '@value': lit[1], '@type': expandTerm(lit[2]) };
-    if (lit[3]) return { '@value': lit[1], '@language': lit[3] };
-    return lit[1];
+    const raw = unescapeLiteral(lit[1]);
+    if (lit[2]) return { '@value': raw, '@type': expandTerm(lit[2]) };
+    if (lit[3]) return { '@value': raw, '@language': lit[3] };
+    return raw;
   }
   if (!isLiteralTerm(obj)) return { '@id': compactTerm(obj) };
   return String(obj);

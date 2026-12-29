@@ -5,18 +5,62 @@ import { countLines } from '../../app-audit/scripts/ast/lib.mjs';
 import { extractSecuritySignals } from './security_signals.mjs';
 
 export const POLYGLOT_FILE = /\.(?:py|sh|java|c|cpp|h|hpp|go|rs)$/;
-export const POLYGLOT_TEST_FILE = /(^|\/)(?:tests?|__tests__|spec)\/|(^|\/)test_[^/]+\.py$|_test\.(?:py|go|rs)$|Test\.java$/i;
+export const POLYGLOT_TEST_FILE = /(^|\/)(?:tests?|__tests__|spec)\/|(^|\/)test_[^/]+\.py$|_test\.(?:py|go|rs)$|Test\.java$/;
 
 const SERVER_RE = /(^|\/)(?:functions|server|api|scripts|cmd|handlers|controllers|services)\//;
-const SCHEMA_RE = /\b(?:BaseModel|Field|validator|model_validator|marshmallow|Schema|@Valid|serde::Deserialize|validator::Validate|validate(?:Schema|Input|Payload|Request|Body)?)\b/;
-const AUTH_RE = /\b(?:auth|jwt|token|verify_token|verify_signature|hmac|login_required|PreAuthorize|require_role|has_role|current_user)\b/i;
+const SCHEMA_RE = /\b(?:BaseModel|Field|validator|model_validator|marshmallow|Schema|ModelSerializer|ShouldBindJSON|@Valid|serde::Deserialize|validator::Validate|validate(?:Schema|Input|Payload|Request|Body)?)\b/;
+const AUTH_RE = /\b(?:verify_token|verify_signature|hmac|login_required|PreAuthorize|require_role|has_role|current_user|IsAuthenticated|permission_classes|jwt\.decode)\b/i;
 const TX_RE = /\b(?:transaction|atomic|BEGIN|commit|session\.begin)\b/i;
-const PY_SQL_WRITE_RE = /\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+["`]?([A-Za-z_][\w-]*)["`]?/i;
-const PY_FS_WRITE_RE = /\.collection\s*\(\s*['"]([\w-]+)['"]\s*\)[\s\S]{0,80}\.(?:set|update|delete|add)\s*\(/;
+const PY_SQL_WRITE_RE = /\b(?:INSERT\s+INTO\s+["`]?([A-Za-z_][\w-]*)["`]?|UPDATE\s+["`]?([A-Za-z_][\w-]*)["`]?\s+SET\b|DELETE\s+FROM\s+["`]?([A-Za-z_][\w-]*)["`]?)/i;
+const PY_FS_WRITE_RE = /\.collection\s*\(\s*['"]([\w-]+)['"]\s*\)[\s\S]{0,120}\.(?:set|update|delete|add)\s*\(/;
 
 function stripLangComments(rel, text) {
-  if (/\.(?:py|sh)$/.test(rel)) return text.replace(/^\s*#.*$/gm, '');
-  return text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  const isHash = /\.(?:py|sh)$/.test(rel);
+  let out = '';
+  let i = 0;
+  let q = null;
+  while (i < text.length) {
+    const ch = text[i];
+    const nx = text[i + 1];
+    if (q) {
+      out += ch;
+      if (ch === '\\' && i + 1 < text.length) { out += nx; i += 2; continue; }
+      if (q.length === 3) {
+        if (text.slice(i, i + 3) === q) { out += text.slice(i + 1, i + 3); i += 3; q = null; continue; }
+      } else if (ch === q) {
+        q = null;
+      }
+      i += 1;
+      continue;
+    }
+    if (isHash && ch === '#') {
+      while (i < text.length && text[i] !== '\n') i += 1;
+      continue;
+    }
+    if (!isHash && ch === '/' && nx === '/') {
+      while (i < text.length && text[i] !== '\n') i += 1;
+      continue;
+    }
+    if (!isHash && ch === '/' && nx === '*') {
+      i += 2;
+      while (i < text.length && !(text[i] === '*' && text[i + 1] === '/')) {
+        if (text[i] === '\n') out += '\n';
+        i += 1;
+      }
+      i += 2;
+      continue;
+    }
+    if (isHash && (text.slice(i, i + 3) === '"""' || text.slice(i, i + 3) === "'''")) {
+      q = text.slice(i, i + 3);
+      out += q;
+      i += 3;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || (!isHash && ch === '`')) q = ch;
+    out += ch;
+    i += 1;
+  }
+  return out;
 }
 
 function classifyPolyglot(rel, clean) {
@@ -56,7 +100,7 @@ function extractPolyglotSymbols(rel, lines) {
       else if ((m = txt.match(/^\s*(?:public|protected|private)\s+(?:static\s+)?[\w<>[\]]+\s+([a-zA-Z_]\w*)\s*\(/))) push(m[1], ln, 'function');
     } else {
       if ((m = txt.match(/^\s*(?:class|struct)\s+([A-Za-z_]\w*)/))) push(m[1], ln, 'class');
-      else if ((m = txt.match(/^\s*(?:static\s+|inline\s+|extern\s+)?[A-Za-z_][\w:*&<>\s]+\s+([A-Za-z_]\w*)\s*\([^;]*\)\s*\{/))) {
+      else if ((m = txt.match(/^\s*(?:(?:static|inline|extern|virtual)\s+)*[A-Za-z_][\w:*&<>]*\s+([A-Za-z_]\w*)\s*\([^;]*\)\s*\{/))) {
         if (!['if', 'for', 'while', 'switch', 'catch'].includes(m[1])) push(m[1], ln, 'function');
       }
     }
@@ -67,20 +111,36 @@ function extractPolyglotSymbols(rel, lines) {
 function extractPolyglotImports(rel, lines) {
   const rawImports = [];
   const ext = path.posix.extname(rel);
+  let inGoImportBlock = false;
   lines.forEach((txt, i) => {
     const ln = i + 1; let m;
     if (ext === '.py') {
-      if ((m = txt.match(/^\s*from\s+(\.+[A-Za-z0-9_.]*|[A-Za-z_][A-Za-z0-9_.]*)\s+import\b/))) rawImports.push({ spec: `py:${m[1]}`, line: ln });
-      else if ((m = txt.match(/^\s*import\s+([A-Za-z_][A-Za-z0-9_.]*)/))) rawImports.push({ spec: `py:${m[1]}`, line: ln });
+      if ((m = txt.match(/^\s*from\s+(\.+)\s+import\s+([A-Za-z0-9_,\s]+)/))) {
+        for (const name of m[2].split(',').map((s) => s.trim().split(/\s+as\s+/)[0]).filter((n) => /^[A-Za-z_]\w*$/.test(n))) {
+          rawImports.push({ spec: `py:${m[1]}${name}`, line: ln });
+        }
+      } else if ((m = txt.match(/^\s*from\s+(\.+[A-Za-z0-9_.]+|[A-Za-z_][A-Za-z0-9_.]*)\s+import\b/))) {
+        rawImports.push({ spec: `py:${m[1]}`, line: ln });
+      } else if ((m = txt.match(/^\s*import\s+([A-Za-z0-9_.,\s]+)/))) {
+        for (const mod of m[1].split(',').map((s) => s.trim().split(/\s+as\s+/)[0]).filter((n) => /^[A-Za-z_][A-Za-z0-9_.]*$/.test(n))) {
+          rawImports.push({ spec: `py:${mod}`, line: ln });
+        }
+      }
     } else if (ext === '.sh') {
       if ((m = txt.match(/^\s*(?:source|\.)\s+["']?([^\s"';]+)["']?/))) rawImports.push({ spec: `sh:${m[1]}`, line: ln });
     } else if (ext === '.java') {
       if ((m = txt.match(/^\s*import\s+(?:static\s+)?([A-Za-z0-9_.]+);/))) rawImports.push({ spec: `java:${m[1]}`, line: ln });
     } else if (ext === '.go') {
-      if ((m = txt.match(/^\s*(?:[A-Za-z_]\w*\s+)?"([^"]+)"/))) rawImports.push({ spec: `go:${m[1]}`, line: ln });
+      if (/^\s*import\s*\(\s*$/.test(txt)) { inGoImportBlock = true; return; }
+      if (inGoImportBlock) {
+        if (/^\s*\)/.test(txt)) { inGoImportBlock = false; return; }
+        if ((m = txt.match(/^\s*(?:[A-Za-z_.]\w*\s+)?"([^"]+)"/))) rawImports.push({ spec: `go:${m[1]}`, line: ln });
+      } else if ((m = txt.match(/^\s*import\s+(?:[A-Za-z_.]\w*\s+)?"([^"]+)"/))) {
+        rawImports.push({ spec: `go:${m[1]}`, line: ln });
+      }
     } else if (ext === '.rs') {
-      if ((m = txt.match(/^\s*(?:pub\s+)?mod\s+([A-Za-z_]\w*)\s*;/))) rawImports.push({ spec: `rs:${m[1]}`, line: ln });
-      else if ((m = txt.match(/^\s*use\s+(?:crate|super|self)::([A-Za-z0-9_:]+)/))) rawImports.push({ spec: `rs:${m[1].split('::')[0]}`, line: ln });
+      if ((m = txt.match(/^\s*(?:pub\s+)?mod\s+([A-Za-z_]\w*)\s*;/))) rawImports.push({ spec: `rs:self:${m[1]}`, line: ln });
+      else if ((m = txt.match(/^\s*use\s+(crate|super|self)::([A-Za-z0-9_:]+)/))) rawImports.push({ spec: `rs:${m[1]}:${m[2].split('::')[0]}`, line: ln });
     } else if ((m = txt.match(/^\s*#\s*include\s+"([^"]+)"/))) {
       rawImports.push({ spec: `c:${m[1]}`, line: ln });
     }
@@ -94,11 +154,13 @@ function scanPolyglotWrites(rel, lines) {
   const inServerCode = SERVER_RE.test(rel);
   lines.forEach((txt, i) => {
     const sql = txt.match(PY_SQL_WRITE_RE);
-    if (sql) {
-      writes.push({ collection: sql[1], line: i + 1, atomic: TX_RE.test(lines.slice(Math.max(0, i - 10), i + 1).join('\n')), inServerCode, code: txt.trim().slice(0, 120) });
+    const sqlCol = sql && (sql[1] || sql[2] || sql[3]);
+    if (sqlCol) {
+      writes.push({ collection: sqlCol, line: i + 1, atomic: TX_RE.test(lines.slice(Math.max(0, i - 10), i + 1).join('\n')), inServerCode, code: txt.trim().slice(0, 120) });
       return;
     }
-    const fsHit = txt.match(PY_FS_WRITE_RE);
+    const win = lines.slice(i, Math.min(lines.length, i + 4)).join(' ');
+    const fsHit = txt.includes('.collection') ? win.match(PY_FS_WRITE_RE) : null;
     if (fsHit) {
       writes.push({ collection: fsHit[1], line: i + 1, atomic: TX_RE.test(lines.slice(Math.max(0, i - 10), i + 1).join('\n')), inServerCode, code: txt.trim().slice(0, 120) });
     }
@@ -116,6 +178,7 @@ export function resolvePolyglotImport(spec, from, fileSet) {
     const dots = val.match(/^(\.+)(.*)$/);
     const baseDir = dots ? path.posix.normalize(path.posix.join(dir, '../'.repeat(dots[1].length - 1))) : null;
     const modPath = (dots ? dots[2] : val).replace(/\./g, '/');
+    if (!modPath) return null;
     const cands = baseDir
       ? [`${baseDir}/${modPath}.py`, `${baseDir}/${modPath}/__init__.py`]
       : [`${modPath}.py`, `${modPath}/__init__.py`, path.posix.join(dir, `${modPath}.py`), `src/${modPath}.py`];
@@ -132,12 +195,21 @@ export function resolvePolyglotImport(spec, from, fileSet) {
     return null;
   }
   if (kind === 'rs') {
-    const cands = [path.posix.join(dir, `${val}.rs`), path.posix.join(dir, `${val}/mod.rs`), `src/${val}.rs`, `src/${val}/mod.rs`];
+    const sep = val.indexOf(':');
+    const scope = sep !== -1 ? val.slice(0, sep) : 'self';
+    const mod = sep !== -1 ? val.slice(sep + 1) : val;
+    const base = scope === 'super' ? path.posix.dirname(dir) : (scope === 'crate' ? 'src' : dir);
+    const cands = [path.posix.join(base, `${mod}.rs`), path.posix.join(base, `${mod}/mod.rs`), `src/${mod}.rs`, `src/${mod}/mod.rs`];
     return cands.map((p) => path.posix.normalize(p)).find((p) => fileSet.has(p)) || null;
   }
   if (kind === 'go') {
-    const seg = val.split('/').pop();
-    for (const f of fileSet) if (f.endsWith('.go') && path.posix.dirname(f).endsWith(seg) && f !== from) return f;
+    const seg = val.split('/').filter(Boolean).pop();
+    if (!seg) return null;
+    for (const f of fileSet) {
+      if (!f.endsWith('.go') || f === from) continue;
+      const fDir = path.posix.dirname(f);
+      if (fDir === seg || fDir.endsWith(`/${seg}`)) return f;
+    }
     return null;
   }
   return null;
